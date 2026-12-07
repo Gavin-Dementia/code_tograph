@@ -8,6 +8,12 @@
     exclude   = ["third_party", "out", "build"]
     extra_args = []
     jobs      = 8                          # optional
+    diagrams  = true                       # optional: Mermaid flowcharts + overview/ canvases
+    hide_trivial = true                    # optional: leave getters out of the flowcharts
+    entry_points = ["Engine::tick"]        # optional: entry points besides main / shader stages
+    [[dispatch]]                           # optional: callables run later through a registry
+    registrar  = "FrameGraph::addPass"
+    dispatcher = ["FrameGraph::execute"]
 
 Relative paths are relative to the file's directory, which is also the
 project root unless ``root`` is given.
@@ -17,6 +23,8 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .dispatch import parse_rules
 
 FILENAME = ".code_tograph.toml"
 
@@ -33,6 +41,10 @@ class Config:
     exclude: list[str] | None = None
     extra_args: list[str] = field(default_factory=list)
     jobs: int | None = None
+    diagrams: bool | None = None
+    hide_trivial: bool | None = None
+    dispatch: list = field(default_factory=list)  # [DispatchRule]
+    entry_points: list[str] = field(default_factory=list)
 
 
 def find_config(start: Path) -> Path | None:
@@ -51,7 +63,7 @@ def load_config(path: Path) -> Config:
         return (base / v).resolve()
 
     unknown = set(data) - {"root", "build_dir", "vault", "glsl", "only", "externals", "exclude",
-                           "extra_args", "jobs"}
+                           "extra_args", "jobs", "diagrams", "hide_trivial", "dispatch", "entry_points"}
     if unknown:
         raise ValueError(f"{path}: unknown keys {sorted(unknown)}")
     for key in ("build_dir", "vault"):
@@ -68,4 +80,8 @@ def load_config(path: Path) -> Config:
         exclude=data.get("exclude"),
         extra_args=list(data.get("extra_args", [])),
         jobs=data.get("jobs"),
+        diagrams=data.get("diagrams"),
+        hide_trivial=data.get("hide_trivial"),
+        dispatch=parse_rules(data.get("dispatch")),
+        entry_points=[str(x) for x in data.get("entry_points", [])],
     )

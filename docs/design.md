@@ -100,6 +100,64 @@ written); unattached tags and unknown refs are warnings.
 - `.obsidian/graph.json` (arrows on, colour groups, externals hidden) is
   written once, only if missing.
 
+## Diagrams (`diagrams.py`)
+
+- Mermaid in notes: function / lambda notes get a left-to-right flowchart of
+  their callees (numbers match the "Calls (in order)" list, `loads` edges to
+  shaders dashed); class notes draw calls between the class's own methods (a
+  method's lambdas count as the method) and list the classes they call into;
+  shader hub notes draw loaders, includes and the file's functions. Boxes use
+  Obsidian's `internal-link` class, so their text is the note name. Style
+  classes are prefixed `cg_` because `root` etc. are Mermaid's own SVG
+  classes.
+- Trivial = a defined function with no outgoing calls / shader loads /
+  formulas and a body of at most 5 lines. Hidden unless `--show-trivial`.
+  At most 25 boxes per diagram, then "+N more".
+- JSON Canvas boards in `overview/` use text nodes holding `[[links]]`, laid
+  out as a left-to-right tree. `.code_tograph/canvas.json` keeps the hash of
+  what was last written; a board whose content differs from it was edited
+  by the user and is not overwritten.
+
+## Viewer (`html_view.py`, `viewer.html`)
+
+One self-contained HTML file: the template plus the graph as compact JSON
+(`nodes` rows, per-node `R` / `L` adjacency with the note's call numbers;
+`<` escaped as a JSON unicode escape so names cannot end the data block). The page draws
+an SVG tree around one function (callees right, callers left), laid out only
+when the view changes (select, expand, filter): no force simulation, no
+animation loop, no CDN. At most 30 children per box ("+N more") and 600
+boxes per view.
+
+## Principles
+
+- One call number everywhere: a caller's calls are numbered once (the
+  `order` in the graph) and the CLI, the note lists, the Mermaid edges and
+  the viewer all show that number. Filters (externals, getters) never
+  renumber; they say how many calls they hid.
+- One display name everywhere (`names.py`): qualified name, then the
+  parameter list for overloads, then `const` / `&` / `&&` when only those
+  differ.
+- Compiler-resolved and inferred edges are kept apart: `dispatches` edges
+  from `[[dispatch]]` rules are always labelled "via registry, inferred".
+
+## Freshness (`freshness.py`)
+
+The graph stores size, mtime and content hash of every input under the
+project root: translation units, the project headers they include (from the
+TU cache's dependency lists), shader files, `compile_commands.json`.
+`status` re-hashes only files whose size or mtime differ, and reports new
+shader files in the shader dirs. Edits anywhere else (build scripts, docs,
+settings) do not make the graph stale.
+
+## Setup (`init_cmd.py`) and analysis (`analysis.py`)
+
+`code-tograph init` reads every `CMakeCache.txt` under the project (generator,
+`CMAKE_EXPORT_COMPILE_COMMANDS`), marks the Ninja / Makefiles ones usable and
+suggests settings. Entry points are `main`, shader stage `main`s and
+`entry_points` from the settings; other defined functions nothing calls are
+"never called", split into called implicitly (operators, constructors,
+destructors) and possibly unused.
+
 ## Known limits
 
 Calls through `std::function` and function pointers (other than `PFN_vk*`)

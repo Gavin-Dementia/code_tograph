@@ -87,15 +87,79 @@ def test_find(capsys, vault: Path):
     assert "RenderSettings::samples" in out
 
 
-def test_status_reports_untracked_project(capsys, vault: Path):
+def test_status_without_git_uses_the_snapshot(capsys, vault: Path):
     rc, out = _q(capsys, vault, "status")
-    assert rc == 0 and "not a git repository" in out
+    assert rc == 0 and "fresh: none of the" in out
 
 
-def test_status_stale(capsys, vault: Path, cpp_project: Path):
+def test_status_new_commit_without_source_changes_is_fresh(capsys, vault: Path, cpp_project: Path):
     def git(*a):
         subprocess.run(["git", "-C", str(cpp_project), *a], check=True, capture_output=True)
     git("init", "-q")
     git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
     rc, out = _q(capsys, vault, "status")
-    assert "stale" in out
+    assert "fresh:" in out
+
+
+def test_status_old_graph_falls_back_to_git(capsys, vault: Path):
+    import json
+    gj = vault / "graph.json"
+    data = json.loads(gj.read_text(encoding="utf-8"))
+    del data["inputs"]
+    gj.write_text(json.dumps(data), encoding="utf-8")
+    rc, out = _q(capsys, vault, "status")
+    assert "not a git repository" in out
+
+
+def test_const_overloads_have_distinct_names(tmp_path):
+    from code_tograph.model import Edge, Graph, Node
+    from code_tograph.names import Names
+    from code_tograph.query import main
+    from code_tograph.vault_writer import note_paths
+    g = Graph(meta={"project_root": "/p"})
+    for nid, sig, line in (("A", "RenderSettings & Ctx::settings()", 202),
+                           ("B", "const RenderSettings & Ctx::settings() const", 203)):
+        g.add_node(Node(nid, "function", "settings", "ctx.h", line, line,
+                        attrs={"qualified": "Ctx::settings", "params": [], "signature": sig}))
+    g.add_node(Node("U", "function", "use", "u.cpp", 1, 9, attrs={"qualified": "use", "params": []}))
+    g.add_edge(Edge("U", "calls", "B", [3]))
+    g.finalize()
+    names = Names(g)
+    assert (names("A"), names("B")) == ("Ctx::settings()", "Ctx::settings() const")
+    assert sorted(p.rsplit("/", 1)[1] for k, p in note_paths(g).items() if k in "AB") == [
+        "Ctx.settings()", "Ctx.settings() const"]
+    f = tmp_path / "graph.json"
+    f.write_text(g.to_json(), encoding="utf-8")
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert main(["--graph", str(f), "callers", "Ctx::settings() const"]) == 0
+    assert "<- use" in buf.getvalue()
+
+
+def test_status_tracks_source_files_not_the_work_tree(cpp_project, tmp_path):
+    import io, contextlib, os, time
+    from code_tograph.__main__ import main as build
+    from code_tograph.query import main as query
+    vault = tmp_path / "v"
+    assert build(["--build-dir", str(cpp_project / "build"), "--root", str(cpp_project), "--vault", str(vault),
+                  "-j", "1", "--glsl", str(cpp_project / "shaders")]) == 0
+
+    def status() -> str:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            assert query(["--graph", str(vault), "status"]) == 0
+        return buf.getvalue()
+
+    assert "fresh: none of the" in status()
+    (cpp_project / "CMakeLists.txt").write_text("# unrelated edit\n", encoding="utf-8")
+    (cpp_project / "notes.md").write_text("hi\n", encoding="utf-8")
+    assert "fresh:" in status()
+    # touching a file without changing it is not a change
+    os.utime(cpp_project / "src" / "context.cpp", (time.time() + 5, time.time() + 5))
+    assert "fresh:" in status()
+    with open(cpp_project / "src" / "context.h", "a", encoding="utf-8") as f:
+        f.write("// edit\n")
+    (cpp_project / "shaders" / "extra.frag").write_text("void main() {}\n", encoding="utf-8")
+    out = status()
+    assert "stale:" in out and "changed: src/context.h" in out and "new shader: shaders/extra.frag" in out

@@ -2,7 +2,8 @@
 
     code-tograph-query [--graph <vault or graph.json>] <command> ...
 
-Commands: find, callers, callees, path, flow, impact, math, status.
+Commands: overview, find, callers, callees, members, path, flow, impact,
+unused, math, status.
 Without --graph, the vault named in the nearest .code_tograph.toml is used.
 Exit codes: 0 ok, 1 nothing found, 2 bad name / ambiguous / no graph.
 """
@@ -15,41 +16,19 @@ from collections import deque
 from pathlib import Path, PurePosixPath
 
 from .config import find_config, load_config
+from .analysis import class_fan_in, entry_points, fan_in, fan_out, never_called
+from .freshness import check
 from .model import Edge, Graph, Node
+from .names import Names
 from .vault_writer import note_paths
 
 FLOW = ("calls", "defines_lambda")
+# path / flow / impact also follow inferred run-time dispatch ([[dispatch]] rules)
+REACH = (*FLOW, "dispatches")
 
 
 # ---------------------------------------------------------------------------
 # names
-
-
-class Names:
-    """Display names: qualified, '(params)' for overloads, 'parent / label'
-    for lambdas."""
-
-    def __init__(self, g: Graph) -> None:
-        self.g = g
-        counts: dict[str, int] = {}
-        for n in g.nodes.values():
-            if n.kind == "function":
-                q = n.attrs.get("qualified", n.name)
-                counts[q] = counts.get(q, 0) + 1
-        self._overloaded = {q for q, c in counts.items() if c > 1}
-
-    def __call__(self, nid: str) -> str:
-        n = self.g.nodes.get(nid)
-        if n is None:
-            return nid
-        if n.kind == "lambda":
-            return f"{self(n.attrs.get('parent', ''))} / {n.attrs.get('label', n.name)}"
-        q = n.attrs.get("qualified") or n.name or n.id
-        if n.kind == "formula":
-            return n.id.removeprefix("math:")
-        if n.kind == "function" and q in self._overloaded:
-            return f"{q}({', '.join(n.attrs.get('params', []))})"
-        return q
 
 
 def resolve(g: Graph, name: str) -> list[Node]:
@@ -131,7 +110,10 @@ def cmd_callers(g: Graph, args, out) -> int:
     for e in sorted(edges, key=lambda e: names(e.src)):
         src = g.nodes.get(e.src)
         print(f"  <- {names(e.src)}  {src.file if src else '?'} {_sites(e)}", file=out)
-    if not edges:
+    runs = g.in_edges(n.id, ["dispatches"])
+    for e in sorted(runs, key=lambda e: names(e.src)):
+        print(f"  <- {names(e.src)}  [via registry {e.attrs.get('via', '?')}, inferred]", file=out)
+    if not edges and not runs:
         print("  (no callers in the project)", file=out)
     return 0
 
@@ -146,7 +128,14 @@ def cmd_callees(g: Graph, args, out) -> int:
         tag = " [lambda]" if e.relation == "defines_lambda" else ""
         ext = " [external]" if g.nodes.get(e.dst) and g.nodes[e.dst].kind == "external" else ""
         print(f"  {i}. {names(e.dst)}{tag}{ext}  {_sites(e)}", file=out)
+    for e in _dispatched(g, n.id):
+        print(f"  ~ {names(e.dst)}  [via registry {e.attrs.get('via', '?')}, inferred: may run]", file=out)
     return 0
+
+
+def _dispatched(g: Graph, nid: str) -> list[Edge]:
+    return sorted(g.out_edges(nid, ["dispatches"]),
+                  key=lambda e: (g.nodes[e.dst].file or "", g.nodes[e.dst].line or 0, e.dst))
 
 
 def cmd_path(g: Graph, args, out) -> int:
@@ -161,7 +150,7 @@ def cmd_path(g: Graph, args, out) -> int:
         cur = q.popleft()
         if cur == b.id:
             continue
-        for e in g.out_edges(cur, FLOW):
+        for e in g.out_edges(cur, REACH):
             d = dist[cur] + 1
             if e.dst not in dist:
                 dist[e.dst] = d
@@ -185,7 +174,9 @@ def cmd_path(g: Graph, args, out) -> int:
 
     back(b.id, [])
     for p in paths:
-        print(names(a.id) + "".join(f" -> {names(e.dst)} ({_sites(e).split(',')[0]})" for e in p), file=out)
+        print(names(a.id) + "".join(
+            f" -> {names(e.dst)} " + ("(via registry)" if e.relation == "dispatches" else f"({_sites(e).split(',')[0]})")
+            for e in p), file=out)
     return 0
 
 
@@ -198,14 +189,26 @@ def cmd_flow(g: Graph, args, out) -> int:
     seen = {n.id}
 
     def walk(nid: str, depth: int) -> None:
+        hidden = 0
+        pad = "  " * depth
         for i, e in enumerate(_ordered(g, nid), 1):
             dst = g.nodes.get(e.dst)
             if dst is not None and dst.kind == "external" and args.no_external:
+                hidden += 1
                 continue
             tag = " [lambda]" if e.relation == "defines_lambda" else ""
             again = e.dst in seen
             more = " (see above)" if again and _ordered(g, e.dst) else ""
-            print(f"{'  ' * depth}{i}. {names(e.dst)}{tag}  {_sites(e)}{more}", file=out)
+            print(f"{pad}{i}. {names(e.dst)}{tag}  {_sites(e)}{more}", file=out)
+            if not again and depth < args.depth:
+                seen.add(e.dst)
+                walk(e.dst, depth + 1)
+        if hidden:
+            print(f"{pad}({hidden} external call{'s' if hidden > 1 else ''} not shown; numbers keep the call order)",
+                  file=out)
+        for e in _dispatched(g, nid):
+            again = e.dst in seen
+            print(f"{pad}~ {names(e.dst)}  [via registry, inferred]{' (see above)' if again else ''}", file=out)
             if not again and depth < args.depth:
                 seen.add(e.dst)
                 walk(e.dst, depth + 1)
@@ -225,7 +228,7 @@ def cmd_impact(g: Graph, args, out) -> int:
         cur = q.popleft()
         if dist[cur] >= args.depth:
             continue
-        ups = [e.src for e in g.in_edges(cur, ["calls"])]
+        ups = [e.src for e in g.in_edges(cur, ["calls", "dispatches"])]
         node = g.nodes.get(cur)
         if node is not None and node.kind == "lambda":
             ups.append(node.attrs.get("parent", ""))  # a lambda affects where it is defined
@@ -245,6 +248,85 @@ def cmd_impact(g: Graph, args, out) -> int:
             print(f"    {x}", file=out)
         if len(items) > args.limit:
             print(f"    ... {len(items) - args.limit} more", file=out)
+    return 0
+
+
+def cmd_overview(g: Graph, args, out) -> int:
+    """A text map of the codebase: entry points, hubs, classes, shaders."""
+    names = Names(g)
+    s = g.stats()
+    print(f"{s.get('function', 0)} functions, {s.get('lambda', 0)} lambdas, {s.get('class', 0)} classes, "
+          f"{s.get('shader', 0)} shaders, {s.get('formula', 0)} formulas, {s.get('edge:calls', 0)} calls"
+          + (f", {s['edge:dispatches']} inferred dispatch edges" if s.get("edge:dispatches") else ""), file=out)
+    print("entry points:", file=out)
+    for nid in entry_points(g):
+        print(f"  {names(nid)}  {_loc(g.nodes[nid])}", file=out)
+    nc = never_called(g)
+    unused = sum(1 for _, why in nc if why is None)
+    print(f"never called: {len(nc)} ({unused} possibly unused, {len(nc) - unused} called implicitly); "
+          "see `unused`", file=out)
+    top = args.top
+
+    def ranked(title: str, counts: dict[str, int], what: str) -> None:
+        items = sorted(counts.items(), key=lambda kv: (-kv[1], names(kv[0])))[:top]
+        if items:
+            print(f"{title}:", file=out)
+            for nid, c in items:
+                print(f"  {c:4} {what}  {names(nid)}", file=out)
+
+    ranked("most called (distinct callers)", fan_in(g), "callers")
+    ranked("biggest coordinators (distinct project callees)", fan_out(g), "callees")
+    ranked("classes most called from outside", class_fan_in(g), "calls  ")
+    classes = sorted((n for n in g.nodes.values() if n.kind == "class"),
+                     key=lambda n: (-len(n.attrs.get("methods", [])), names(n.id)))
+    print(f"classes by size ({len(classes)}):", file=out)
+    for c in classes[:top]:
+        print(f"  {len(c.attrs.get('methods', [])):4} methods  {names(c.id)}  {_loc(c)}", file=out)
+    shaders = sorted(n.id for n in g.nodes.values() if n.kind == "shader")
+    if shaders:
+        loaded = {e.dst for e in g.edges.values() if e.relation == "loads_shader"}
+        print(f"shaders: {len(shaders)} ({len(loaded)} loaded from C++)", file=out)
+    return 0
+
+
+def cmd_unused(g: Graph, args, out) -> int:
+    names = Names(g)
+    nc = never_called(g)
+    maybe = [nid for nid, why in nc if why is None]
+    implicit = [(nid, why) for nid, why in nc if why is not None]
+    print(f"possibly unused ({len(maybe)}): defined, never called in the parsed code, not an entry point", file=out)
+    for nid in maybe[: args.limit]:
+        print(f"  {names(nid)}  {_loc(g.nodes[nid])}", file=out)
+    if len(maybe) > args.limit:
+        print(f"  ... {len(maybe) - args.limit} more", file=out)
+    print(f"called implicitly ({len(implicit)}):", file=out)
+    for nid, why in implicit[: args.limit]:
+        print(f"  {names(nid)}  {_loc(g.nodes[nid])}  [{why}]", file=out)
+    if len(implicit) > args.limit:
+        print(f"  ... {len(implicit) - args.limit} more", file=out)
+    print("not seen by the static graph: calls through function pointers / std::function, "
+          "virtual overrides, code outside the parsed translation units; "
+          "list extra roots under entry_points in .code_tograph.toml", file=out)
+    return 0
+
+
+def cmd_members(g: Graph, args, out) -> int:
+    hits = [n for n in resolve(g, args.name) if n.kind == "class"]
+    if len(hits) != 1:
+        if not hits:
+            print(f"no class named '{args.name}'", file=out)
+            return 2
+        print(f"'{args.name}' is ambiguous: " + ", ".join(f"{n.attrs.get('qualified')} {_loc(n)}" for n in hits),
+              file=out)
+        return 2
+    c = hits[0]
+    names = Names(g)
+    fi = fan_in(g)
+    methods = sorted((g.nodes[m] for m in c.attrs.get("methods", []) if m in g.nodes),
+                     key=lambda m: (m.file or "", m.line or 0, m.id))
+    print(f"{names(c.id)}  {_loc(c)}: {len(methods)} methods", file=out)
+    for m in methods:
+        print(f"  {names(m.id)}  {_loc(m)}  ({fi.get(m.id, 0)} callers)", file=out)
     return 0
 
 
@@ -276,6 +358,21 @@ def cmd_status(g: Graph, args, out) -> int:
     root = str(g.meta.get("project_root", ""))
     graph_commit = g.meta.get("source_commit")
     print(f"graph: {g.meta.get('generated_at', '?')} from {root} at {graph_commit or '?'}", file=out)
+    f = check(g.meta)
+    if f is not None:
+        n = len(g.meta["inputs"])
+        if f.fresh:
+            print(f"fresh: none of the {n} source files the graph was built from changed", file=out)
+            return 0
+        print(f"stale: {len(f.changed) + len(f.removed) + len(f.added)} of the graph's source files "
+              "changed; rebuild with code-tograph (/code-tograph build)", file=out)
+        for label, items in (("changed", f.changed), ("removed", f.removed), ("new shader", f.added)):
+            for k in items[:20]:
+                print(f"  {label}: {k}", file=out)
+            if len(items) > 20:
+                print(f"  ... {len(items) - 20} more {label}", file=out)
+        return 0
+    # graphs from before 0.2 have no snapshot: fall back to git
     head = _git(root, "rev-parse", "--short", "HEAD")
     if head is None:
         print("project is not a git repository (or has no commits): freshness unknown", file=out)
@@ -314,6 +411,15 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="code-tograph-query", description=__doc__.split("\n")[0])
     p.add_argument("--graph", help="vault dir or graph.json (default: from .code_tograph.toml)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("overview", help="entry points, most-called functions, classes, shaders")
+    s.add_argument("--top", type=int, default=10)
+    s.set_defaults(fn=cmd_overview)
+    s = sub.add_parser("unused", help="functions nothing calls: possibly unused vs called implicitly")
+    s.add_argument("--limit", type=int, default=60)
+    s.set_defaults(fn=cmd_unused)
+    s = sub.add_parser("members", help="methods of a class, with caller counts")
+    s.add_argument("name")
+    s.set_defaults(fn=cmd_members)
     s = sub.add_parser("find", help="symbols whose name contains PATTERN")
     s.add_argument("pattern")
     s.add_argument("--limit", type=int, default=40)

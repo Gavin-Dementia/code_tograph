@@ -65,6 +65,7 @@ class ExtractReport:
     cached: int = 0
     errors: dict[str, list[str]] = field(default_factory=dict)  # rel file -> messages
     failed: list[str] = field(default_factory=list)  # TUs libclang could not load
+    inputs: set[str] = field(default_factory=set)  # project files the graph depends on
 
 
 # ---------------------------------------------------------------------------
@@ -326,11 +327,13 @@ class _Walker:
         self.g.add_node(Node(cls.get_usr(), "class", cls.spelling, rel, d.extent.start.line,
                              d.extent.end.line, attrs={"qualified": self.qualified(cls)}))
 
-    def visit_expr(self, c, owner: str, label: str | None) -> None:
+    def visit_expr(self, c, owner: str, label: str | None, via=None) -> None:
+        """``label`` / ``via``: the innermost enclosing call's label and callee
+        (qualified), given to a lambda passed as an argument."""
         K = self.K
         k = c.kind
         if k == K.LAMBDA_EXPR:
-            self.lambda_(c, owner, label)
+            self.lambda_(c, owner, label, via)
             return
         if k == K.STRING_LITERAL:
             text = _literal_text(c.spelling)
@@ -344,8 +347,31 @@ class _Walker:
             # implicit conversions (e.g. lambda -> std::function) keep the label
             if not (label and ref is not None and ref.kind == K.CONSTRUCTOR):
                 label = self.call_label(c)
+                via = (self.qualified(ref), c) if ref is not None and ref.kind in self.FUNC else None
         for ch in c.get_children():
-            self.visit_expr(ch, owner, label)
+            self.visit_expr(ch, owner, label, via)
+
+    def _enum_tags(self, call) -> list[str]:
+        """Enum constants named in a call's arguments, outside lambda bodies
+        (``addPass({.stage = PassStage::Graphics, ...})`` -> PassStage::Graphics),
+        for ``[[dispatch]]`` rules that pick passes by tag."""
+        K = self.K
+        out: set[str] = set()
+
+        def walk(n, depth: int) -> None:
+            if depth > 12 or n.kind == K.LAMBDA_EXPR:
+                return
+            if n.kind == K.DECL_REF_EXPR:
+                r = n.referenced
+                if r is not None and r.kind == K.ENUM_CONSTANT_DECL:
+                    e = r.semantic_parent
+                    out.add(f"{e.spelling}::{r.spelling}" if e is not None and e.spelling else r.spelling)
+            for ch in n.get_children():
+                walk(ch, depth + 1)
+
+        for arg in call.get_arguments():
+            walk(arg, 0)
+        return sorted(out)
 
     def call_label(self, c) -> str:
         lit = None
@@ -366,7 +392,7 @@ class _Walker:
                 return r
         return None
 
-    def lambda_(self, c, owner: str, label: str | None) -> None:
+    def lambda_(self, c, owner: str, label: str | None, via=None) -> None:
         line = c.extent.start.line
         col = c.extent.start.column
         base = f"{owner}#lambda@{line}"
@@ -378,8 +404,13 @@ class _Walker:
         rel = self.project_file(c)
         start = c.extent.start
         self._lambda_at[(start.file.name if start.file else "", start.line, start.column)] = lid
-        self.g.add_node(Node(lid, "lambda", label, rel, line, c.extent.end.line,
-                             attrs={"parent": owner, "label": label, "lang": "cpp"}))
+        attrs = {"parent": owner, "label": label, "lang": "cpp"}
+        if via:
+            attrs["registered_by"] = via[0]  # the call it is passed to, e.g. FrameGraph::addPass
+            tags = self._enum_tags(via[1])
+            if tags:
+                attrs["registered_with"] = tags  # e.g. ["PassStage::Graphics"]
+        self.g.add_node(Node(lid, "lambda", label, rel, line, c.extent.end.line, attrs=attrs))
         self.g.add_edge(Edge(owner, "defines_lambda", lid, [line],
                              attrs={"pos": [line, c.extent.start.column]}))
         for ch in c.get_children():
@@ -639,4 +670,10 @@ def extract(build_dir: Path | str, opts: ExtractOptions, jobs: int | None = None
             report.errors[rel] = res["errors"]
         if res["graph"]:
             graph.merge(Graph.from_dict(res["graph"]))
+        root_norm = os.path.normcase(os.path.normpath(str(opts.root)))
+        for dep in res.get("deps", {}):
+            # prefix test, not relpath: relpath raises across drives (SDK on C:)
+            d = os.path.normcase(os.path.normpath(dep))
+            if d.startswith(root_norm + os.sep):
+                report.inputs.add(os.path.normpath(dep))
     return graph.finalize(), report

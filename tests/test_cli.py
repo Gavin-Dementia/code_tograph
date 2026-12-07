@@ -77,7 +77,7 @@ def test_cli_with_glsl(cpp_project: Path, tmp_path: Path, capsys):
     cap = capsys.readouterr()
     assert rc == 0, cap.err
     assert "4 shaders" in cap.out and "2 formulas" in cap.out
-    assert "shaders/quad.vert: recovered from parse errors at lines 6" in cap.err
+    assert "quad.vert" not in cap.err  # the array constructor parses
     assert "missing.vert.spv" in cap.err and "src/renderer.cpp:33" in cap.err
 
     glsl = vault / "code/glsl"
@@ -99,3 +99,15 @@ def test_cli_without_glsl_drops_spv_placeholders(cpp_project: Path, tmp_path: Pa
     g = Graph.from_json((vault / "graph.json").read_text(encoding="utf-8"))
     assert not [e for e in g.edges.values() if e.dst.startswith("spv:")]
     assert "2 .spv references not linked (no --glsl)" in capsys.readouterr().err
+
+
+def test_cli_diagram_switches(cpp_project: Path, tmp_path: Path, capsys, monkeypatch):
+    (cpp_project / ".code_tograph.toml").write_text(
+        'build_dir = "build"\nvault = "../v"\njobs = 1\ndiagrams = false\n', encoding="utf-8")
+    monkeypatch.chdir(cpp_project)
+    assert main([]) == 0, capsys.readouterr()
+    assert not (tmp_path / "v" / "overview").exists()
+    # the command line wins over the settings file
+    v2 = tmp_path / "v2"
+    assert main(["--vault", str(v2), "--diagrams", "--show-trivial"]) == 0
+    assert (v2 / "overview" / "Call flow.canvas").exists()

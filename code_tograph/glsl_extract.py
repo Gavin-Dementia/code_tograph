@@ -35,6 +35,10 @@ _TYPE_RE = re.compile(r"^(?:[biud]?vec[234]|d?mat[234](?:x[234])?|float|double|i
 # "layout(local_size_x = 64) in;" - valid GLSL the grammar does not know; it
 # carries nothing we need, so it is blanked (same length: lines stay put)
 _LAYOUT_IN_RE = re.compile(rb"^[ \t]*layout\s*\([^)]*\)\s*in\s*;", re.M)
+# array constructors "vec2[](...)" / "float[3](...)": the grammar fails on
+# the brackets; blanking them leaves a constructor call, which is not a call
+# edge anyway, and the calls in its arguments are still seen
+_ARRAY_CTOR_RE = re.compile(rb"(?<=[A-Za-z0-9_])\s*\[\s*\w*\s*\](?=\s*\()")
 # cross-check for functions the parser may have dropped
 _FUNC_RE = re.compile(r"^[ \t]*(?:[\w]+[ \t]+)+(\w+)\s*\([^;{)]*\)\s*\{", re.M)
 _KEYWORDS = {"if", "for", "while", "switch", "return", "else", "do"}
@@ -54,6 +58,7 @@ class GlslOptions:
 @dataclass
 class GlslReport:
     files: int = 0
+    paths: list[str] = field(default_factory=list)  # every shader file read
     parse_errors: dict[str, list[int]] = field(default_factory=dict)  # rel file -> lines
     missed_functions: dict[str, list[str]] = field(default_factory=dict)  # regex saw, parser did not
     unresolved_includes: list[str] = field(default_factory=list)
@@ -100,7 +105,7 @@ def _blank(m: re.Match) -> bytes:
 
 def parse_file(parser, path: Path, rel: str) -> _File:
     raw = path.read_bytes()
-    src = _LAYOUT_IN_RE.sub(_blank, raw)
+    src = _ARRAY_CTOR_RE.sub(_blank, _LAYOUT_IN_RE.sub(_blank, raw))
     tree = parser.parse(src)
     info = _File(rel, path, [], [], [], set())
 
@@ -203,6 +208,7 @@ def extract_glsl(opts: GlslOptions) -> tuple[Graph, GlslReport]:
         rel = _rel(opts.root, p)
         files[rel] = parse_file(parser, p, rel)
     report.files = len(files)
+    report.paths = sorted(str(f.abs) for f in files.values())
     by_abs = {os.path.normcase(str(f.abs)): rel for rel, f in files.items()}
 
     g = Graph()

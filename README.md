@@ -10,6 +10,15 @@ can read as a map of the code, and that Claude Code can query:
   reads as a list of passes instead of one blob;
 - **shaders**: each GLSL file is a note with its `#include`s, its functions,
   and the C++ code that loads its `.spv`;
+- **an interactive viewer**: `code_tograph.html` in the vault opens in any
+  browser (offline, one file): pick a function and see its callees in call
+  order on the right and its callers on the left, click `+` to open a level,
+  double-click to follow a call; the page only lays out what is on screen,
+  so an idle page uses no CPU;
+- **flowcharts in the notes**: every function note has a Mermaid flowchart of
+  its calls in order (getters left out), class and shader notes have an
+  overview diagram, and `overview/` holds Obsidian Canvas boards of the call
+  tree, the lambdas each function registers, and the C++ -> shader links;
 - **formulas**: `// @math[...]` comments become LaTeX notes linked both ways
   to the functions that implement them;
 - **your notes survive**: anything you write below a marker in a generated
@@ -26,6 +35,11 @@ the right function.
 Requires [uv](https://docs.astral.sh/uv/getting-started/installation/)
 (the plugin runs the `code-tograph` Python package with `uvx`).
 
+Names, so they are easy to type: the GitHub repository / marketplace source
+is `Gavin-Dementia/code_tograph` (underscore); the plugin, the skill and the
+commands are `code-tograph` (hyphen); the Python package is `code_tograph`
+(PyPI accepts `code-tograph` too).
+
 ```
 /plugin install code-tograph --marketplace Gavin-Dementia/code_tograph
 ```
@@ -37,9 +51,10 @@ On Claude Code older than 2.1.275, add the marketplace first:
 /plugin install code-tograph@code-tograph
 ```
 
-Then, in your project: `/code-tograph build`, `/code-tograph callers
-Renderer::drawFrame`, `/code-tograph flow Renderer::init`, ... or just ask
-Claude who calls something.
+Then, in your project: `/code-tograph init` (finds a usable build directory
+and suggests settings), `/code-tograph build`, `/code-tograph overview`,
+`/code-tograph callers Renderer::drawFrame`, ... or just ask Claude who calls
+something.
 
 ## Use without Claude
 
@@ -55,7 +70,10 @@ uvx --from code-tograph code-tograph-query --graph ../my-vault callers Renderer:
 1. Your CMake project must write `compile_commands.json`: add
    `set(CMAKE_EXPORT_COMPILE_COMMANDS ON)` and use a Ninja or Makefiles
    generator (the Visual Studio and Xcode generators do not write it).
-   Configuring is enough; you do not have to build first.
+   Configuring is enough; you do not have to build first. `code-tograph init`
+   lists your build directories with their generators, says which ones are
+   usable, explains how to turn the export on, and prints the settings below
+   (`--write` creates the file; it never overwrites one).
 2. Optional: a `.code_tograph.toml` at the project root, so commands need no
    arguments:
 
@@ -65,6 +83,25 @@ uvx --from code-tograph code-tograph-query --graph ../my-vault callers Renderer:
    glsl      = ["shaders"]      # optional: GLSL source dirs (also the #include path)
    # only      = ["src/render"] # optional: restrict to sub-trees
    # externals = "vulkan"       # none | vulkan | all: which outside calls become notes
+   # diagrams  = true           # Mermaid flowcharts + overview/ canvases
+   # hide_trivial = true        # leave getters (no calls, <= 5 lines) out of the flowcharts
+   # entry_points = ["Engine::tick"]   # roots besides main / shader stages (overview, unused)
+
+   # callables registered now and run later (render-graph passes, event
+   # handlers) are invisible to the compiler; a rule adds inferred
+   # "may run" edges from the dispatchers to every lambda passed to the registrar
+   # [[dispatch]]
+   # registrar  = "FrameGraph::addPass"
+   # dispatcher = ["FrameGraph::execute"]
+   #
+   # or, when each dispatcher runs only registrations naming a given enum
+   # constant (e.g. a pass's stage) in the registration call:
+   # [[dispatch]]
+   # registrar = "FrameGraph::addPass"
+   # untagged  = "PassStage::Graphics"     # for calls that rely on the default
+   # [dispatch.dispatcher]
+   # "FrameGraph::executeGraphics" = "PassStage::Graphics"
+   # "FrameGraph::executeCompute"  = "PassStage::Compute"
    ```
 
 The tool never modifies your project. Re-runs re-parse only translation
@@ -80,6 +117,10 @@ code/cpp/_free/<function>.md
 code/glsl/<shader file>/...              shader hub note + its functions
 code/external/vulkan/vkCmdDraw.md        Vulkan calls at the leaves
 formulas/<slug>.md
+code_tograph.html                        interactive call-flow viewer (open in a browser)
+overview/Call flow.canvas                call tree from main (or the biggest entry point)
+overview/Lambdas by owner.canvas         lambdas registered per function, and shaders they reach
+overview/Shaders.canvas                  C++ loaders -> shaders -> includes
 index.md                                 entry points, classes, source commit
 graph.json                               the whole graph, for queries
 ```
@@ -92,6 +133,10 @@ A function note:
 `void Renderer::init(Context &)`
 
 [open in VS Code](vscode://file/...) · `src/renderer.cpp` L21-88 · class [[Renderer]]
+
+## Flow
+(Mermaid flowchart: Renderer::init -> each callee, numbered in call order;
+boxes are clickable)
 
 ## Calls (in order)
 1. [[Renderer.createSyncObjects]] - L36
@@ -107,6 +152,15 @@ A function note:
 (kept on regeneration)
 ```
 
+Diagrams stay readable on big functions: functions that call nothing and
+are at most 5 lines long (getters, accessors) are not drawn (the note says
+how many were left out, and the "Calls" list still has them; `--show-trivial`
+draws them), and a diagram shows at most 25 boxes plus "+N more".
+
+The Canvas boards are regenerated on every run until you edit one: once you
+move boxes around, that board is left alone (delete it to get a fresh one).
+`--no-diagrams` (or `diagrams = false`) turns all of this off.
+
 Only notes marked `code_tograph: generated` are ever rewritten or removed.
 If a function disappears but its note has your text, the note moves to
 `_orphaned/` instead of being deleted.
@@ -117,14 +171,24 @@ If a function disappears but its note has your text, the note moves to
 
 | Command | Answers |
 |---|---|
+| `overview` | entry points, most-called functions, coordinators, classes, shaders |
 | `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites |
+| `members <Class>` | a class's methods with caller counts |
 | `path <a> <b>` | shortest call chains from a to b |
-| `flow <fn> --depth N` | ordered callee tree |
+| `flow <fn> --depth N` | ordered callee tree (`--no-external` notes what it hides) |
 | `impact <fn>` | transitive callers: what a change can affect |
-| `find <text>`, `math`, `status` | search; formulas; is the graph up to date with git HEAD |
+| `unused` | never-called functions: possibly unused vs called implicitly (operators, constructors) |
+| `find <text>`, `math` | search; formulas |
+| `status` | have the C++/GLSL sources the graph was built from changed? (other edits do not count) |
 
 Names: `Class::method`, `Class.method(int)` for one overload,
+`Class::get() const` for the const one of an accessor pair,
 `Class::fn/addPass(Name)` for a lambda, `mesh.frag::main` for a shader stage.
+Call numbers are the same everywhere (CLI, notes, viewer); filtering never
+renumbers, it says how many calls it hid.
+
+`code-tograph serve` serves the vault on 127.0.0.1 for browser tools that
+cannot open `file://` pages.
 
 ## Formulas
 
@@ -160,7 +224,7 @@ build (a failure there is only a warning, never a failed build). Without
 
 - Calls through `std::function` / function pointers are not resolved
   (except `PFN_vk*`); a lambda note shows where it is registered, not when it
-  runs.
+  runs, unless a `[[dispatch]]` rule adds the inferred "may run" edges.
 - Virtual calls point at the declared method, not every override.
 - Calls produced by macros are attributed to the expansion site.
 - GLSL calls are resolved by name and argument count (no type inference),

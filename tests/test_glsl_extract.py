@@ -57,13 +57,22 @@ def test_builtins_as_externals_with_all(cpp_project: Path):
     assert not ext & {"vec3", "vec4", "vec2"}  # constructors are never calls
 
 
-def test_parse_problems_are_reported_not_hidden(cpp_project: Path):
+def test_grammar_gaps_are_handled(cpp_project: Path):
+    # compute "layout(...) in;" and the array constructor "vec2[](...)" in
+    # quad.vert (line 6) both parse without errors
     g, report = _glsl(cpp_project)
-    # compute "layout(...) in;" is handled; the array constructor is a recovered error
-    assert set(report.parse_errors) == {"shaders/quad.vert"}
-    assert report.parse_errors["shaders/quad.vert"] == [6]
+    assert report.parse_errors == {}
     assert "quad.vert::main" in {n.attrs["qualified"] for n in g.nodes.values() if n.kind == "function"}
     assert report.missed_functions == {}
+
+
+def test_parse_problems_are_reported_not_hidden(cpp_project: Path):
+    bad = cpp_project / "shaders" / "broken.frag"
+    bad.write_text("#version 450\nvoid helper() { }\nvoid main() {\n    int x = = 3;\n    helper();\n}\n",
+                   encoding="utf-8")
+    g, report = _glsl(cpp_project)
+    assert report.parse_errors == {"shaders/broken.frag": [4]}
+    assert "broken.frag::main" in {n.attrs["qualified"] for n in g.nodes.values() if n.kind == "function"}
 
 
 def test_cpp_loads_shader(cpp_project: Path):

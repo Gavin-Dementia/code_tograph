@@ -21,6 +21,9 @@ from .config import find_config, load_config
 from .cpp_extract import DEFAULT_EXCLUDE, EXTERNALS_MODES, ExtractOptions, extract
 from .glsl_extract import GlslOptions, extract_glsl, link_shader_loads
 from .math_tags import apply_math_tags
+from .diagrams import DiagramOptions
+from .dispatch import apply_dispatch
+from .freshness import snapshot
 from .vault_writer import write_vault
 
 KNOWN_LIMITS = [
@@ -44,6 +47,13 @@ def source_commit(root: Path) -> str | None:
         return None
     dirty = _git(root, "status", "--porcelain", "--untracked-files=no")
     return head + ("-dirty" if dirty else "")
+
+
+def _rel(root: Path, p: Path) -> str:
+    try:
+        return p.resolve().relative_to(root).as_posix()
+    except ValueError:
+        return p.resolve().as_posix()
 
 
 def default_root(build_dir: Path) -> Path:
@@ -70,6 +80,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--normal-priority", action="store_true",
                    help="run parse workers at normal priority (default: below normal)")
     p.add_argument("--no-cache", action="store_true", help="re-parse every translation unit")
+    p.add_argument("--diagrams", action=argparse.BooleanOptionalAction, default=None,
+                   help="Mermaid flowcharts in notes and overview/ canvases (default: on)")
+    p.add_argument("--show-trivial", dest="hide_trivial", action="store_false", default=None,
+                   help="draw getters and other trivial functions in the flowcharts too")
     p.add_argument("--graph-only", type=Path, metavar="FILE", help="write graph.json to FILE and skip the vault")
     p.add_argument("--warn-only", action="store_true",
                    help="always exit 0 (failures become warnings); used when run on every build")
@@ -95,13 +109,55 @@ def apply_config(args: argparse.Namespace) -> str | None:
         args.exclude = args.exclude or cfg.exclude
         args.extra_arg = args.extra_arg or cfg.extra_args
         args.jobs = args.jobs or cfg.jobs
+        if args.diagrams is None:
+            args.diagrams = cfg.diagrams
+        if args.hide_trivial is None:
+            args.hide_trivial = cfg.hide_trivial
+        args.dispatch = cfg.dispatch
+        args.entry_points = cfg.entry_points
     args.externals = args.externals or "vulkan"
     if args.build_dir is None or args.vault is None:
-        return "--build-dir and --vault are required (or a .code_tograph.toml)"
+        return "--build-dir and --vault are required (or a .code_tograph.toml; `code-tograph init` suggests one)"
     return None
 
 
+def serve(argv: list[str]) -> int:
+    """Serve the vault on 127.0.0.1 so a browser (or a browser tool that
+    cannot open file:// URLs) can load code_tograph.html."""
+    import functools
+    import http.server
+
+    p = argparse.ArgumentParser(prog="code-tograph serve", description=serve.__doc__.split("\n")[0])
+    p.add_argument("--vault", type=Path, help="vault folder (default: from .code_tograph.toml)")
+    p.add_argument("--port", type=int, default=8765)
+    args = p.parse_args(argv)
+    vault = args.vault
+    if vault is None:
+        cfg = find_config(Path.cwd())
+        if cfg is None:
+            print("code_tograph: give --vault or run inside a project with .code_tograph.toml", file=sys.stderr)
+            return 2
+        vault = load_config(cfg).vault
+    if not (vault / "code_tograph.html").is_file():
+        print(f"code_tograph: {vault / 'code_tograph.html'} not found; run code-tograph first", file=sys.stderr)
+        return 2
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(vault))
+    with http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler) as httpd:
+        print(f"viewer: http://127.0.0.1:{httpd.server_address[1]}/code_tograph.html  (Ctrl+C to stop)", flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["init"]:
+        from .init_cmd import main as init_main
+        return init_main(argv[1:])
+    if argv[:1] == ["serve"]:
+        return serve(argv[1:])
     args = build_parser().parse_args(argv)
     err = apply_config(args)
     if err:
@@ -132,6 +188,8 @@ def run(args: argparse.Namespace) -> int:
                                 low_priority=not args.normal_priority)
     except FileNotFoundError as e:
         print(f"code_tograph: {e}", file=sys.stderr)
+        print("code_tograph: `code-tograph init` lists the build directories and how to enable it",
+              file=sys.stderr)
         return 2
 
     for f in report.failed:
@@ -147,13 +205,16 @@ def run(args: argparse.Namespace) -> int:
         print("code_tograph: no translation unit could be parsed (check --root / --only)", file=sys.stderr)
         return 3
 
+    inputs = set(report.inputs) | {str(build_dir / "compile_commands.json")}
     if args.glsl:
         sgraph, sreport = extract_glsl(GlslOptions(root=root, dirs=[Path(d) for d in args.glsl],
                                                    externals=args.externals))
         graph.merge(sgraph)
+        inputs |= set(sreport.paths)
         for f, lines in sreport.parse_errors.items():
-            print(f"code_tograph: {f}: recovered from parse errors at lines "
-                  f"{', '.join(map(str, lines))} (check its notes)", file=sys.stderr)
+            print(f"code_tograph: {f}: GLSL the parser does not understand at line"
+                  f"{'s' if len(lines) > 1 else ''} {', '.join(map(str, lines))}; "
+                  "calls on those lines may be missing", file=sys.stderr)
         for f, names in sreport.missed_functions.items():
             print(f"code_tograph: {f}: functions not extracted: {', '.join(names)}", file=sys.stderr)
         for inc in sreport.unresolved_includes:
@@ -164,6 +225,10 @@ def run(args: argparse.Namespace) -> int:
         n = len(link_shader_loads(graph))  # drops the unresolvable spv: placeholders
         if n:
             print(f"code_tograph: {n} .spv references not linked (no --glsl)", file=sys.stderr)
+
+    disp = apply_dispatch(graph, getattr(args, "dispatch", None) or [])
+    for w in disp.warnings:
+        print(f"code_tograph: warning: {w}", file=sys.stderr)
 
     math = apply_math_tags(graph, root)
     for e in math.errors:
@@ -176,6 +241,10 @@ def run(args: argparse.Namespace) -> int:
         "project_root": root.as_posix(),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "source_commit": source_commit(root),
+        # what "code-tograph-query status" compares against (see freshness.py)
+        "inputs": snapshot(root, inputs),
+        "glsl_dirs": sorted(_rel(root, Path(d)) for d in args.glsl),
+        "entry_points": list(getattr(args, "entry_points", None) or []),
         "limits": KNOWN_LIMITS,
     })
 
@@ -185,8 +254,12 @@ def run(args: argparse.Namespace) -> int:
             args.graph_only.write_text(graph.to_json(), encoding="utf-8")
             wrote = ""
         else:
-            w = write_vault(graph, args.vault)
-            wrote = f", notes: {w.written} written / {w.unchanged} unchanged / {w.deleted} deleted / {w.orphaned} orphaned"
+            opts = DiagramOptions(enabled=args.diagrams is not False,
+                                  hide_trivial=args.hide_trivial is not False)
+            w = write_vault(graph, args.vault, diagrams=opts)
+            wrote = f", notes: {w.written} written / {w.unchanged} unchanged / {w.deleted} deleted / {w.orphaned} orphaned" + (
+                f", {w.canvases_kept} edited canvases kept" if w.canvases_kept else "") + (
+                f", viewer: {Path(args.vault) / 'code_tograph.html'}" if opts.enabled else "")
     except OSError as e:
         print(f"code_tograph: writing output failed: {e}", file=sys.stderr)
         return 4

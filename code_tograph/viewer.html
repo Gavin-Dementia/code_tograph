@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>code_tograph</title>
+<style>
+:root {
+  --bg: #1e1e1e; --bg2: #262626; --bg3: #303030; --border: #3a3a3a;
+  --text: #dcddde; --muted: #999; --faint: #5c5c5c; --accent: #7f6df2; --accent2: #a593ff;
+  --fn: #7f6df2; --lambda: #d9a400; --ext: #8a8a8a; --shader: #3fb67a; --cls: #c678dd; --formula: #e5a84b;
+}
+body.light {
+  --bg: #ffffff; --bg2: #f6f6f6; --bg3: #e9e9e9; --border: #dcdcdc;
+  --text: #222; --muted: #666; --faint: #b8b8b8; --accent2: #6a57e0;
+}
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
+  font: 14px/1.5 -apple-system, "Segoe UI", Inter, "Microsoft JhengHei", sans-serif; }
+#app { display: grid; grid-template-columns: 280px 1fr 340px; height: 100vh; }
+#side { background: var(--bg2); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+#side .head { padding: 12px 14px 0; font-weight: 600; }
+#side .head small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; word-break: break-all; }
+#q { margin: 10px; padding: 6px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); outline: none; font: inherit; }
+#q:focus { border-color: var(--accent); }
+#list { overflow: auto; flex: 1; padding: 0 6px 12px; }
+.grp { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; margin: 12px 8px 4px; }
+.item { padding: 2px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item:hover { background: var(--bg3); }
+.item.sel { background: var(--accent); color: #fff; }
+.item .why { color: var(--muted); font-size: 11px; margin-left: 6px; }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
+#main { position: relative; min-width: 0; }
+#bar { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; z-index: 2; pointer-events: none; }
+#bar > * { pointer-events: auto; }
+button, .tog { background: var(--bg2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; cursor: pointer; font: inherit; font-size: 12px; }
+button:hover, .tog:hover { border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
+.tog input { margin: 0 5px 0 0; vertical-align: -1px; accent-color: var(--accent); }
+#status { color: var(--muted); font-size: 12px; margin-left: 4px; }
+#svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+#svg.drag { cursor: grabbing; }
+.nd { cursor: pointer; }
+.nd rect.box { fill: var(--bg2); stroke-width: 1.5; }
+.nd.root rect.box { fill: var(--accent); stroke: var(--accent); }
+.nd.root text { fill: #fff; }
+.nd.sel rect.box { stroke-width: 3; }
+.nd text { font-size: 13px; fill: var(--text); pointer-events: none; }
+.nd text .num { fill: var(--muted); }
+.nd.cycle text { fill: var(--muted); font-style: italic; }
+.tg circle { fill: var(--bg); stroke: var(--faint); }
+.tg text { font-size: 12px; fill: var(--muted); text-anchor: middle; pointer-events: none; }
+.more rect { fill: none; stroke: var(--faint); stroke-dasharray: 4 3; }
+.more text { fill: var(--muted); font-size: 12px; }
+.ed { fill: none; stroke: var(--faint); stroke-width: 1.3; }
+.ed.dash { stroke-dasharray: 5 4; }
+#info { background: var(--bg2); border-left: 1px solid var(--border); overflow: auto; padding: 14px 16px 30px; }
+#info h2 { font-size: 16px; margin: 0 0 6px; word-break: break-word; }
+#info code { background: var(--bg3); padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-all; }
+#info a { color: var(--accent2); text-decoration: none; }
+#info a:hover { text-decoration: underline; }
+#info h3 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 18px 0 6px; }
+#info ol, #info ul { margin: 0; padding-left: 24px; }
+#info li { margin: 1px 0; cursor: pointer; overflow-wrap: anywhere; }
+#info a { white-space: nowrap; }
+#info li:hover { color: var(--accent2); }
+#info li.triv { color: var(--muted); }
+.kind { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--border); color: var(--muted); margin-right: 6px; }
+.hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="side">
+    <div class="head">code_tograph<small id="proj"></small></div>
+    <input id="q" placeholder="Search functions, classes, shaders" autocomplete="off" spellcheck="false">
+    <div id="list"></div>
+  </div>
+  <div id="main">
+    <div id="bar">
+      <button id="back" title="Back (also the browser's back)">&larr;</button>
+      <button id="fit" title="Fit to view (F)">Fit</button>
+      <button id="exp" title="Open one more level everywhere">Expand +1</button>
+      <button id="col" title="Back to one level">Collapse</button>
+      <label class="tog" title="Functions that call nothing and are at most a few lines long"><input type="checkbox" id="triv">getters</label>
+      <label class="tog"><input type="checkbox" id="ext" checked>external calls</label>
+      <button id="theme">Light</button>
+      <span id="status"></span>
+    </div>
+    <svg id="svg"><g id="vp"></g></svg>
+  </div>
+  <div id="info"></div>
+</div>
+<script id="data" type="application/json">__CODE_TOGRAPH_DATA__</script>
+<script>
+"use strict";
+// Layout is computed only when the view changes (select, expand, filter);
+// there is no simulation or animation loop, so an idle page uses no CPU.
+const D = JSON.parse(document.getElementById("data").textContent);
+const N = D.nodes;            // [label, kind, file, line, signature, note path, trivial]
+const LABEL = 0, KIND = 1, FILE = 2, LINE = 3, SIG = 4, NOTE = 5, TRIV = 6;
+const COLOR = { function: "var(--fn)", lambda: "var(--lambda)", external: "var(--ext)",
+  shader: "var(--shader)", class: "var(--cls)", formula: "var(--formula)" };
+const SOLID = { c: 1, l: 1 };                  // calls and lambdas; other relations dashed
+const TREE_SKIP_L = { m: 1, f: 1 };            // "member of" / "in shader" are not callers
+const R_GROUPS = [["cl", "Calls (in order)"], ["d", "May run (via registry, inferred)"], ["s", "Loads shaders"], ["i", "Includes"], ["f", "Functions"],
+  ["m", "Methods"], ["x", "Implements"], ["u", "Uses formula"]];
+const L_GROUPS = [["c", "Called by"], ["d", "Run by (via registry, inferred)"], ["l", "Defined in"], ["s", "Loaded by"], ["i", "Included by"],
+  ["m", "Class"], ["f", "Shader"], ["x", "Implemented by"], ["u", "Used by"]];
+const MAXK = 30, ROW = 38, H = 28, GAP = 64;
+const MAX_BOXES = 600;   // per view: keeps drawing cheap however far it is expanded
+let budget = 0, capped = false;
+
+const st = { root: null, sel: null, open: new Set(), all: new Set(), triv: false, ext: true, depth: 0 };
+const byNote = new Map();
+N.forEach((n, i) => { if (n[NOTE]) byNote.set(n[NOTE], i); });
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+// ---- measuring ----
+const mctx = document.createElement("canvas").getContext("2d");
+mctx.font = '13px -apple-system, "Segoe UI", Inter, "Microsoft JhengHei", sans-serif';
+const wcache = new Map();
+function textW(s) { let w = wcache.get(s); if (w === undefined) { w = Math.ceil(mctx.measureText(s).width); wcache.set(s, w); } return w; }
+function caption(n) { return (n.num ? n.num + ". " : "") + N[n.i][LABEL]; }
+function boxW(n) { return textW(caption(n)) + 24; }
+
+// ---- tree ----
+function kids(i, side) {
+  const list = (side === "R" ? D.R : D.L)[i] || [];
+  const out = []; let hidden = 0;
+  for (const e of list) {
+    const t = e[0];
+    if (side === "L" && TREE_SKIP_L[e[1]]) continue;
+    if (side === "R" && e[1] === "c" && !st.triv && N[t][TRIV]) { hidden++; continue; }
+    if (!st.ext && N[t][KIND] === "external") { hidden++; continue; }
+    out.push(e);
+  }
+  return { out, hidden };
+}
+
+function build(i, side, key, path, depth) {
+  const k = kids(i, side);
+  const n = { i, side, key, depth, kids: [], more: 0, hidden: k.hidden, can: k.out.length > 0, open: false };
+  budget--;
+  if (depth > 0 && st.open.has(key) && budget < Math.min(k.out.length, MAXK)) capped = true;
+  else if (depth === 0 || st.open.has(key)) {
+    n.open = n.can;
+    let list = k.out;
+    if (!st.all.has(key) && list.length > MAXK) { n.more = list.length - MAXK; list = list.slice(0, MAXK); }
+    for (const e of list) {
+      const t = e[0], ck = key + "/" + t;
+      let c;
+      if (path.includes(t)) c = { i: t, side, key: ck, depth: depth + 1, kids: [], more: 0, hidden: 0, can: false, cycle: true };
+      else c = build(t, side, ck, path.concat(t), depth + 1);
+      c.rel = e[1]; c.num = side === "R" && e.length > 2 ? e[2] : null;
+      n.kids.push(c);
+    }
+  }
+  return n;
+}
+
+function place(tree, dir) {
+  const colW = [];
+  (function cw(n) { colW[n.depth] = Math.max(colW[n.depth] || 0, boxW(n)); n.kids.forEach(cw); })(tree);
+  const xs = [0, boxW(tree) / 2 + GAP];
+  for (let d = 2; d < colW.length; d++) xs[d] = xs[d - 1] + colW[d - 1] + GAP;
+  let cur = 0;
+  (function pl(n) {
+    if (!n.kids.length && !n.more) { n.y = cur++ * ROW; }
+    else {
+      n.kids.forEach(pl);
+      if (n.more) n.moreY = cur++ * ROW;
+      const ys = n.kids.map(k => k.y); if (n.more) ys.push(n.moreY);
+      n.y = (ys[0] + ys[ys.length - 1]) / 2;
+    }
+    const w = boxW(n);
+    n.w = w;
+    n.x = n.depth === 0 ? -w / 2 : (dir > 0 ? xs[n.depth] : -xs[n.depth] - w);
+  })(tree);
+  const dy = tree.y;
+  (function sh(n) { n.y -= dy; if (n.more) n.moreY -= dy; n.kids.forEach(sh); })(tree);
+}
+
+// ---- drawing ----
+let trees = [];
+function edgePath(x1, y1, x2, y2) {
+  const mx = (x1 + x2) / 2;
+  return `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
+}
+function draw() {
+  if (st.root === null) { $("vp").innerHTML = ""; return; }
+  budget = MAX_BOXES; capped = false;
+  const R = build(st.root, "R", "R", [st.root], 0);
+  const L = build(st.root, "L", "L", [st.root], 0);
+  place(R, 1); place(L, -1);
+  trees = [R, L];
+  const edges = [], nodes = [];
+  function walk(n, dir) {
+    for (const c of n.kids) {
+      const x1 = dir > 0 ? n.x + n.w : n.x, x2 = dir > 0 ? c.x : c.x + c.w;
+      const tgOff = n.depth > 0 ? 12 * dir : 0;
+      edges.push(`<path class="ed${SOLID[c.rel] ? "" : " dash"}" d="${edgePath(x1 + tgOff, n.y, x2, c.y)}"/>`);
+      walk(c, dir);
+    }
+    if (n.more) {
+      const x1 = dir > 0 ? n.x + n.w : n.x, mw = 120;
+      const x2 = dir > 0 ? x1 + GAP : x1 - GAP - mw;
+      edges.push(`<path class="ed dash" d="${edgePath(x1, n.y, dir > 0 ? x2 : x2 + mw, n.moreY)}"/>`);
+      nodes.push(`<g class="more nd" data-more="${n.key}"><rect x="${x2}" y="${n.moreY - H / 2}" width="${mw}" height="${H}" rx="6"/>` +
+        `<text x="${x2 + 12}" y="${n.moreY + 4}">+${n.more} more</text></g>`);
+    }
+    if (n.depth > 0 || dir > 0) nodes.push(nodeSvg(n, dir));
+  }
+  walk(R, 1); walk(L, -1);
+  $("vp").innerHTML = edges.join("") + nodes.join("");
+  let hid = 0;
+  for (const t of trees) (function cnt(n) { if (n.open && (n.depth > 0 || t === R)) hid += n.hidden; n.kids.forEach(cnt); })(t);
+  $("status").textContent = (hid ? `${hid} call${hid > 1 ? "s" : ""} hidden in this view (getters / external; numbers keep the call order)` : "") +
+    (capped ? `${hid ? " · " : ""}view limit of ${MAX_BOXES} boxes reached: collapse a branch or double-click one to focus on it` : "");
+}
+function nodeSvg(n, dir) {
+  const k = N[n.i][KIND], root = n.depth === 0;
+  const cls = "nd" + (root ? " root" : "") + (n.i === st.sel && !root ? " sel" : "") + (n.cycle ? " cycle" : "");
+  const num = n.num ? `<tspan class="num">${n.num}. </tspan>` : "";
+  const tip = esc(N[n.i][LABEL]) + (n.open && n.hidden ? ` \u2014 ${n.hidden} hidden call${n.hidden > 1 ? "s" : ""} (getters / external)` : "");
+  let s = `<g class="${cls}" data-key="${n.key}" data-i="${n.i}"><title>${tip}</title>` +
+    `<rect class="box" x="${n.x}" y="${n.y - H / 2}" width="${n.w}" height="${H}" rx="6" style="stroke:${COLOR[k] || "var(--faint)"}"/>` +
+    `<text x="${n.x + 12}" y="${n.y + 4.5}">${num}${esc(N[n.i][LABEL])}${n.cycle ? " ↻" : ""}</text>`;
+  if (!root && n.can) {
+    const cx = dir > 0 ? n.x + n.w + 12 : n.x - 12;
+    s += `<g class="tg" data-tg="${n.key}"><circle cx="${cx}" cy="${n.y}" r="8"/><text x="${cx}" y="${n.y + 4}">${n.open ? "−" : "+"}</text></g>`;
+  }
+  return s + "</g>";
+}
+
+// ---- view transform (pan / zoom), applied only on user input ----
+const view = { x: 0, y: 0, k: 1 };
+function applyView() { $("vp").setAttribute("transform", `translate(${view.x},${view.y}) scale(${view.k})`); }
+function fit() {
+  const b = $("vp").getBBox(), r = $("svg").getBoundingClientRect();
+  if (!b.width) return;
+  const pad = 60, top = 50;
+  view.k = Math.min(1.2, (r.width - pad * 2) / b.width, (r.height - top - pad) / b.height);
+  if (view.k >= 0.55) {
+    view.x = (r.width - b.width * view.k) / 2 - b.x * view.k;
+    view.y = top + (r.height - top - b.height * view.k) / 2 - b.y * view.k;
+  } else {
+    // too big to read when fitted: stay readable and centre on the selected function
+    view.k = 0.55;
+    view.x = r.width / 2; view.y = top + (r.height - top) / 2;
+  }
+  applyView();
+}
+(function panZoom() {
+  const svg = $("svg"); let drag = null;
+  svg.addEventListener("pointerdown", e => {
+    if (e.target.closest(".nd, .tg")) return;
+    drag = { x: e.clientX - view.x, y: e.clientY - view.y }; svg.classList.add("drag"); svg.setPointerCapture(e.pointerId);
+  });
+  svg.addEventListener("pointermove", e => { if (drag) { view.x = e.clientX - drag.x; view.y = e.clientY - drag.y; applyView(); } });
+  svg.addEventListener("pointerup", () => { drag = null; svg.classList.remove("drag"); });
+  svg.addEventListener("wheel", e => {
+    e.preventDefault();
+    const r = svg.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+    const k = Math.min(3, Math.max(0.1, view.k * Math.exp(-e.deltaY * 0.0015)));
+    view.x = px - (px - view.x) * k / view.k; view.y = py - (py - view.y) * k / view.k; view.k = k;
+    applyView();
+  }, { passive: false });
+})();
+
+// ---- actions ----
+// Page history is the browser's: every focus is a history entry, so the
+// browser's back / forward (Alt+Left, mouse buttons) and the \u2190 button agree.
+function focus(i, push = true) {
+  if (i === null || i === undefined) return;
+  const changed = st.root !== i;
+  st.root = i; st.sel = i; st.open.clear(); st.all.clear();
+  draw(); fit(); info(i); list();
+  const url = "#" + encodeURIComponent(N[i][NOTE] || String(i));
+  if (push && changed) { st.depth++; history.pushState({ i, d: st.depth }, "", url); }
+  else history.replaceState({ i, d: st.depth }, "", url);
+  $("back").disabled = st.depth === 0;
+}
+window.addEventListener("popstate", e => {
+  const s = e.state;
+  if (s && typeof s.i === "number") { st.depth = s.d || 0; focus(s.i, false); }
+});
+function select(i) { st.sel = i; draw(); info(i); }
+$("svg").addEventListener("click", e => {
+  const tg = e.target.closest(".tg");
+  if (tg) { const k = tg.dataset.tg; st.open.has(k) ? st.open.delete(k) : st.open.add(k); draw(); return; }
+  const more = e.target.closest("[data-more]");
+  if (more) { st.all.add(more.dataset.more); draw(); return; }
+  const nd = e.target.closest(".nd");
+  if (nd) select(+nd.dataset.i);
+});
+$("svg").addEventListener("dblclick", e => { const nd = e.target.closest(".nd[data-i]"); if (nd) focus(+nd.dataset.i); });
+$("back").onclick = () => { if (st.depth > 0) history.back(); };
+$("fit").onclick = fit;
+$("exp").onclick = () => {
+  for (const t of trees) (function op(n) { if (n.depth > 0 && n.can && !n.open) st.open.add(n.key); n.kids.forEach(op); })(t);
+  draw(); fit();
+};
+$("col").onclick = () => { st.open.clear(); st.all.clear(); draw(); fit(); };
+$("triv").onchange = e => { st.triv = e.target.checked; draw(); };
+$("ext").onchange = e => { st.ext = e.target.checked; draw(); };
+$("theme").onclick = () => {
+  const light = document.body.classList.toggle("light");
+  $("theme").textContent = light ? "Dark" : "Light";
+  try { localStorage.setItem("code_tograph.theme", light ? "light" : "dark"); } catch (_) {}
+};
+document.addEventListener("keydown", e => {
+  if (e.target === $("q")) return;
+  if (e.key === "f" || e.key === "F") fit();
+  if (e.key === "/") { e.preventDefault(); $("q").focus(); }
+});
+
+// ---- side panels ----
+function info(i) {
+  const n = N[i], parts = [];
+  parts.push(`<h2>${esc(n[LABEL])}</h2><span class="kind">${esc(n[KIND])}</span>`);
+  if (n[SIG]) parts.push(`<div style="margin-top:8px"><code>${esc(n[SIG])}</code></div>`);
+  const links = [];
+  if (n[FILE]) {
+    links.push(`<code>${esc(n[FILE])}:${n[LINE]}</code>`);
+    if (D.root) links.push(`<a href="vscode://file/${encodeURI(D.root + "/" + n[FILE])}:${n[LINE] || 1}">VS Code</a>`);
+  }
+  if (n[NOTE] && D.vault) links.push(`<a href="obsidian://open?vault=${encodeURIComponent(D.vault)}&file=${encodeURIComponent(n[NOTE])}">Obsidian</a>`);
+  if (links.length) parts.push(`<div style="margin-top:8px">${links.join(" &middot; ")}</div>`);
+  if (st.root !== i) parts.push(`<div class="hint"><a href="#" id="focusme">Show its flow &rarr;</a> (or double-click the box)</div>`);
+  const groups = (lists, defs, numbered) => {
+    for (const [rels, title] of defs) {
+      const items = (lists[i] || []).filter(e => rels.includes(e[1]));
+      if (!items.length) continue;
+      const tag = numbered && rels === "cl" ? "ol" : "ul";
+      parts.push(`<h3>${title} (${items.length})</h3><${tag}>` + items.map(e =>
+        `<li data-go="${e[0]}" class="${N[e[0]][TRIV] ? "triv" : ""}"${tag === "ol" && e[2] ? ` value="${e[2]}"` : ""}>` +
+        `<span class="dot" style="background:${COLOR[N[e[0]][KIND]]}"></span>${esc(N[e[0]][LABEL])}` +
+        `${e[1] === "l" ? " <span class=\"kind\">lambda</span>" : ""}</li>`).join("") + `</${tag}>`);
+    }
+  };
+  groups(D.R, R_GROUPS, true);
+  groups(D.L, L_GROUPS, false);
+  $("info").innerHTML = parts.join("");
+  const fm = $("focusme"); if (fm) fm.onclick = ev => { ev.preventDefault(); focus(i); };
+}
+$("info").addEventListener("click", e => { const li = e.target.closest("[data-go]"); if (li) focus(+li.dataset.go); });
+
+function itemHtml(i, why) {
+  const tag = why === undefined ? "" : `<span class="why">${why ? "implicit" : "unused?"}</span>`;
+  const title = esc(N[i][LABEL]) + (why ? " \u2014 " + esc(why) : why === "" ? " \u2014 nothing in the parsed code calls it" : "");
+  return `<div class="item${i === st.root ? " sel" : ""}" data-go="${i}" title="${title}">` +
+    `<span class="dot" style="background:${COLOR[N[i][KIND]]}"></span>${esc(N[i][LABEL])}${tag}</div>`;
+}
+function list() {
+  const q = $("q").value.trim().toLowerCase(), out = [];
+  if (!q) {
+    const sec = (title, ids) => { if (ids.length) out.push(`<div class="grp">${title}</div>` + ids.map(itemHtml).join("")); };
+    sec("Entry points", D.entries);
+    sec("Classes", D.classes);
+    sec("Shaders", D.shaders);
+    if (D.never && D.never.length)
+      out.push(`<div class="grp" title="Defined but nothing in the parsed code calls them">Never called</div>` +
+        D.never.map(([i, why]) => itemHtml(i, why)).join(""));
+  } else {
+    const hits = [];
+    for (let i = 0; i < N.length; i++) {
+      const l = N[i][LABEL].toLowerCase(), p = l.indexOf(q);
+      if (p >= 0) hits.push([N[i][KIND] === "external" ? 1 : 0, p === 0 || l[p - 1] === ":" ? 0 : 1, l.length, i]);
+    }
+    hits.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+    out.push(`<div class="grp">${hits.length} match${hits.length === 1 ? "" : "es"}</div>`);
+    out.push(hits.slice(0, 300).map(h => itemHtml(h[3])).join(""));
+  }
+  $("list").innerHTML = out.join("");
+}
+$("list").addEventListener("click", e => { const it = e.target.closest("[data-go]"); if (it) focus(+it.dataset.go); });
+let qTimer = 0;
+$("q").addEventListener("input", () => { clearTimeout(qTimer); qTimer = setTimeout(list, 120); });
+$("q").addEventListener("keydown", e => {
+  if (e.key === "Enter") { const first = $("list").querySelector("[data-go]"); if (first) focus(+first.dataset.go); }
+});
+
+// ---- start ----
+try { if (localStorage.getItem("code_tograph.theme") === "light") $("theme").onclick(); } catch (_) {}
+$("proj").textContent = (D.root || "") + (D.commit ? " @ " + D.commit : "");
+list();
+(function start() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  let i = byNote.has(h) ? byNote.get(h) : (/^\d+$/.test(h) && +h < N.length ? +h : null);
+  if (i === null) i = D.start;
+  if (i !== null && i !== undefined) focus(i, false);
+  else $("info").innerHTML = '<div class="hint">Pick a function on the left.</div>';
+})();
+let rTimer = 0;
+window.addEventListener("resize", () => { clearTimeout(rTimer); rTimer = setTimeout(fit, 150); });
+</script>
+</body>
+</html>

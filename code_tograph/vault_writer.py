@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
+from .analysis import entry_points, never_called
+from .diagrams import DiagramOptions, Diagrams
+from .html_view import FILENAME as VIEWER, html_for_vault
 from .model import Graph, Node
+from .names import function_suffixes
 
 MARKER = "<!-- code_tograph:user -->"
 DEFAULT_USER = "\n\n## My notes\n\n"
@@ -34,6 +38,8 @@ class WriteReport:
     unchanged: int = 0
     deleted: int = 0
     orphaned: int = 0
+    canvases_written: int = 0
+    canvases_kept: int = 0  # edited by the user, left alone
 
 
 # ---------------------------------------------------------------------------
@@ -102,11 +108,10 @@ def note_paths(g: Graph) -> dict[str, str]:
         groups.setdefault(b.lower(), []).append(nid)
     for ids in groups.values():
         if len(ids) > 1:
-            for nid in ids:
-                n = g.nodes[nid]
-                if n.kind == "function":
-                    folder, b = base[nid]
-                    base[nid] = (folder, sanitize(b + _params_suffix(n)))
+            fns = sorted(i for i in ids if g.nodes[i].kind == "function")
+            for nid, (_, quals) in function_suffixes(g, fns).items():
+                folder, b = base[nid]
+                base[nid] = (folder, sanitize(b + _params_suffix(g.nodes[nid]) + (" " + quals if quals else "")))
 
     # lambdas live next to their parent: <parent name>.<label>
     def lambda_base(n: Node, depth: int = 0) -> tuple[str, str]:
@@ -173,9 +178,10 @@ def _frontmatter(fields: list[tuple[str, object]]) -> str:
 
 
 class _Renderer:
-    def __init__(self, g: Graph, paths: dict[str, str]) -> None:
+    def __init__(self, g: Graph, paths: dict[str, str], diagrams: Diagrams | None = None) -> None:
         self.g = g
         self.paths = paths
+        self.diagrams = diagrams
         self.root = str(g.meta.get("project_root", "")).replace("\\", "/").rstrip("/")
 
     def link(self, nid: str) -> str:
@@ -225,12 +231,26 @@ class _Renderer:
             out.append(f"- loads {self.link(e.dst)}" + (f" - {sites}" if sites else ""))
         return sorted(out)
 
+    def dispatched(self, nid: str, incoming: bool = False) -> list[str]:
+        if incoming:
+            edges = self.g.in_edges(nid, ["dispatches"])
+            return sorted(f"- {self.link(e.src)} (via {e.attrs.get('via', '?')})" for e in edges)
+        edges = self.g.out_edges(nid, ["dispatches"])
+        return sorted(f"- {self.link(e.dst)} (via {e.attrs.get('via', '?')})" for e in edges)
+
     def formulas(self, nid: str) -> list[str]:
         out = []
         for e in self.g.out_edges(nid, ["implements", "uses_formula"]):
             verb = "implements" if e.relation == "implements" else "uses"
             out.append(f"- {verb} {self.link(e.dst)}")
         return sorted(out)
+
+    def flow(self, kind: str, nid: str) -> str:
+        if self.diagrams is None:
+            return ""
+        fn = {"function": self.diagrams.function_flow, "lambda": self.diagrams.function_flow,
+              "class": self.diagrams.class_overview, "shader": self.diagrams.shader_overview}[kind]
+        return self.section("Flow" if kind in ("function", "lambda") else "Overview", fn(nid))
 
     @staticmethod
     def section(title: str, lines: list[str]) -> str:
@@ -267,8 +287,10 @@ class _Renderer:
             body += f"\n{loc}\n"
         if not n.defined:
             body += "\n> Only a declaration was seen (definition not in the parsed sources).\n"
+        body += self.flow(n.kind, n.id)
         body += self.section("Calls (in order)", self.ordered_out(n.id))
         body += self.section("Called by", self.callers(n.id))
+        body += self.section("May run (via registry, inferred)", self.dispatched(n.id))
         body += self.section("Loads shaders", self.shader_loads(n.id))
         body += self.section("Formulas", self.formulas(n.id))
         return fm + body
@@ -283,8 +305,10 @@ class _Renderer:
         loc = self.location(n)
         if loc:
             body += f"\n{loc}\n"
+        body += self.flow(n.kind, n.id)
         body += self.section("Calls (in order)", self.ordered_out(n.id))
         body += self.section("Called by", self.callers(n.id))
+        body += self.section("Run by (via registry, inferred)", self.dispatched(n.id, incoming=True))
         body += self.section("Loads shaders", self.shader_loads(n.id))
         body += self.section("Formulas", self.formulas(n.id))
         return fm + body
@@ -300,6 +324,7 @@ class _Renderer:
             body += f"\n{loc}\n"
         methods = [self.g.nodes[m] for m in n.attrs.get("methods", []) if m in self.g.nodes]
         methods.sort(key=lambda m: (m.file or "", m.line or 0, m.id))
+        body += self.flow("class", n.id)
         body += self.section("Methods", [f"- {self.link(m.id)}" for m in methods])
         return fm + body
 
@@ -318,6 +343,7 @@ class _Renderer:
         loc = self.location(n)
         if loc:
             body += f"\n{loc}\n"
+        body += self.flow("shader", n.id)
         body += self.section("Includes", [f"- {self.link(e.dst)}" for e in self.g.out_edges(n.id, ["includes"])])
         body += self.section("Included by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["includes"])])
         body += self.section("Loaded by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["loads_shader"])])
@@ -349,17 +375,20 @@ class _Renderer:
         stats = g.stats()
         body = "# Code graph\n\n"
         body += f"Project: `{g.meta.get('project_root', '?')}` at commit `{g.meta.get('source_commit', '?')}`.\n"
+        if self.diagrams is not None:
+            body += (f"\nInteractive call-flow viewer: [{VIEWER}]({VIEWER}) "
+                     "(opens in your browser; works offline).\n")
         if stats:
             rows = [f"| {k} | {v} |" for k, v in sorted(stats.items())]
             body += self.section("Contents", ["| kind | count |", "|---|---|"] + rows)
-        called = {e.dst for e in g.edges.values() if e.relation == "calls"}
-        entries = [n for n in g.nodes.values()
-                   if n.kind == "function" and n.defined and n.id not in called]
-        entries.sort(key=lambda n: self.display(n).lower())
-        shown = [f"- {self.link(n.id)}" for n in entries[:200]]
-        if len(entries) > 200:
-            shown.append(f"- ... and {len(entries) - 200} more")
-        body += self.section("Entry points (functions nothing in the project calls)", shown)
+        entries = entry_points(g)
+        body += self.section("Entry points", [f"- {self.link(i)}" for i in entries])
+        nc = never_called(g)
+        maybe = [f"- {self.link(i)}" for i, why in nc if why is None]
+        implicit = [f"- {self.link(i)} ({why})" for i, why in nc if why is not None]
+        body += self.section("Never called: possibly unused", maybe[:200] + (
+            [f"- ... and {len(maybe) - 200} more"] if len(maybe) > 200 else []))
+        body += self.section("Never called: called implicitly", implicit[:200])
         classes = sorted((n for n in g.nodes.values() if n.kind == "class"), key=lambda n: self.display(n).lower())
         body += self.section("Classes", [f"- {self.link(n.id)}" for n in classes])
         limits = g.meta.get("limits") or []
@@ -434,7 +463,48 @@ def _write_if_changed(path: Path, text: str) -> bool:
     return True
 
 
-def write_vault(g: Graph, vault: Path | str) -> WriteReport:
+CANVAS_STATE = ".code_tograph/canvas.json"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+def _write_canvases(vault: Path, boards: dict[str, str], report: WriteReport) -> None:
+    """Write overview boards, but never over a board the user has rearranged:
+    a board is replaced only if it still has the exact content we last wrote."""
+    state_path = vault / CANVAS_STATE
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    # boards from older versions (e.g. renamed ones): drop them if untouched
+    for rel in [r for r in state if r not in boards]:
+        p = vault / rel
+        try:
+            untouched = _sha(p.read_text(encoding="utf-8")) == state[rel]
+        except (OSError, UnicodeDecodeError):
+            untouched = not p.exists()
+        if untouched:
+            p.unlink(missing_ok=True)
+            del state[rel]
+    for rel, text in boards.items():
+        p = vault / rel
+        if p.exists():
+            try:
+                current = _sha(p.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                current = None
+            if current != state.get(rel):
+                report.canvases_kept += 1
+                continue
+        if _write_if_changed(p, text):
+            report.canvases_written += 1
+        state[rel] = _sha(text)
+    _write_if_changed(state_path, json.dumps(state, indent=1, sort_keys=True) + "\n")
+
+
+def write_vault(g: Graph, vault: Path | str, diagrams: DiagramOptions | None = None) -> WriteReport:
     vault = Path(vault)
     vault.mkdir(parents=True, exist_ok=True)
     report = WriteReport()
@@ -455,7 +525,9 @@ def write_vault(g: Graph, vault: Path | str) -> WriteReport:
             old_by_id[nid] = (p, user)
 
     paths = note_paths(g)
-    r = _Renderer(g, paths)
+    opts = diagrams or DiagramOptions()
+    diag = Diagrams(g, paths, opts) if opts.enabled else None
+    r = _Renderer(g, paths, diag)
     new: dict[str, tuple[str, str]] = {f"{p}.md": (nid, r.render(nid)) for nid, p in paths.items()}
     new["index.md"] = ("index", r.render_index())
 
@@ -500,6 +572,9 @@ def write_vault(g: Graph, vault: Path | str) -> WriteReport:
                 if not os.listdir(sub):
                     os.rmdir(sub)
 
+    if diag is not None:
+        _write_canvases(vault, diag.canvases(), report)
+        _write_if_changed(vault / VIEWER, html_for_vault(g, paths, diag, vault))
     _write_if_changed(vault / "graph.json", g.to_json())
     obs = vault / ".obsidian" / "graph.json"
     if not obs.exists():

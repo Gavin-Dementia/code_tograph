@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from code_tograph.model import Edge, Graph, Node
+from code_tograph.diagrams import DiagramOptions
 from code_tograph.vault_writer import MARKER, write_vault
 
 
@@ -44,6 +45,10 @@ def test_layout(tmp_path: Path):
     write_vault(_graph(), tmp_path)
     assert _tree(tmp_path) == {
         ".obsidian/graph.json",
+        ".code_tograph/canvas.json",
+        "overview/Call flow.canvas",
+        "overview/Lambdas by owner.canvas",
+        "code_tograph.html",
         "graph.json",
         "index.md",
         "code/cpp/FrameRenderer/FrameRenderer.md",
@@ -59,7 +64,7 @@ def test_layout(tmp_path: Path):
 
 
 def test_function_note_text(tmp_path: Path):
-    write_vault(_graph(), tmp_path)
+    write_vault(_graph(), tmp_path, diagrams=DiagramOptions(enabled=False))
     text = (tmp_path / "code/cpp/FrameRenderer/FrameRenderer.init.md").read_text(encoding="utf-8")
     assert text == f"""---
 code_tograph: generated

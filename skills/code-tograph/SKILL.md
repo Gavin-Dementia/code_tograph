@@ -1,6 +1,6 @@
 ---
 name: code-tograph
-description: Compiler-resolved call graph of a C++/GLSL project, kept as an Obsidian vault (function notes with call arrows, shader notes, formula notes). Use for /code-tograph, and for questions about who calls a function, what it calls and in what order, call paths between functions, what a change can affect, which C++ code loads a shader, or which code implements a formula - in a project with a .code_tograph.toml or a code_tograph vault. Also drafts `@math` formula tags for a source file.
+description: "Compiler-resolved C++/GLSL call graph (code_tograph). Use for /code-tograph and, in a C++ or GLSL project with a .code_tograph.toml, for call-level questions: who calls X, what X calls and in which order, call path from A to B, what a change to X affects, the frame / render-pass flow, which C++ code loads a shader, which code implements a formula, unused functions, an overview of a C++ codebase's call structure. Prefer it over graphify for these C++/GLSL function-level questions even when graphify-out/ exists; leave docs, papers, non-C++ code and concept-level knowledge graphs to graphify. Also sets a project up (code-tograph init) and drafts @math formula tags."
 ---
 
 # code_tograph
@@ -16,12 +16,12 @@ Both commands come from the `code-tograph` Python package, run through
 `uvx` with a pinned version (nothing to install by hand):
 
 ```
-uvx --from code-tograph==0.1.0 code-tograph ...         # build the graph + vault
-uvx --from code-tograph==0.1.0 code-tograph-query ...   # query it
+uvx --from code-tograph==0.2.0 code-tograph ...         # build the graph + vault
+uvx --from code-tograph==0.2.0 code-tograph-query ...   # query it
 ```
 
-Below, `CG` means `uvx --from code-tograph==0.1.0 code-tograph` and `CGQ`
-means `uvx --from code-tograph==0.1.0 code-tograph-query`.
+Below, `CG` means `uvx --from code-tograph==0.2.0 code-tograph` and `CGQ`
+means `uvx --from code-tograph==0.2.0 code-tograph-query`.
 
 If `uvx` is not found, tell the user code_tograph needs `uv`
 (https://docs.astral.sh/uv/getting-started/installation/) and stop; do not
@@ -40,44 +40,96 @@ glsl      = ["shaders"]      # optional: GLSL source dirs
 # only = ["src/render"]      # optional: restrict to sub-trees
 ```
 
-If it is missing, ask for the build dir and the vault location, then show
-the file and write it only after the user agrees (it is a new file in their
-project). The target must be configured with `CMAKE_EXPORT_COMPILE_COMMANDS`
-on and a Ninja or Makefiles generator; Visual Studio and Xcode generators do
-not write `compile_commands.json`.
+If it is missing, run `CG init` in the project: it lists the CMake build
+directories, says which can produce `compile_commands.json` (Ninja /
+Makefiles yes; Visual Studio / Xcode generators no), explains how to turn it
+on, and prints suggested settings. Show those to the user; create the file
+(`CG init --write`, never overwrites) only after they agree, since it is a
+new file in their project. Do not reconfigure their build without asking.
+
+Optional keys: `entry_points = ["Engine::tick"]` (roots besides `main` and
+shader stages, for `overview` / `unused`), and `[[dispatch]]` rules for
+callables registered now and run later (render-graph passes, event
+handlers), which the compiler cannot see:
+
+```toml
+[[dispatch]]
+registrar  = "FrameGraph::addPass"
+dispatcher = ["FrameGraph::execute"]
+```
+
+Each lambda passed to the registrar then gets an inferred "may run" edge
+from each dispatcher, shown as `[via registry, inferred]`. When several
+dispatchers each run only some registrations, selected by an enum value in
+the registration call (a pass stage, an event type), map dispatcher to tag:
+`[dispatch.dispatcher]` with `"FrameGraph::executeGraphics" =
+"PassStage::Graphics"` lines, plus `untagged = "PassStage::Graphics"` for
+registrations that rely on a default. Read the dispatcher's code to find the
+tag before suggesting such a rule. Suggest a rule
+when a flow dead-ends at a function that runs stored callables; say these
+edges are inferred, not compiler-resolved.
 
 ## Commands
 
 | User says | Run |
 |---|---|
 | `/code-tograph build` | `CG` (in the target project) |
+| `/code-tograph init` | `CG init` (then `CG init --write` once the user agrees) |
+| `/code-tograph overview`, "explain this codebase", "architecture" | `CGQ overview` |
 | `/code-tograph callers <fn>` | `CGQ callers "<fn>"` |
 | `/code-tograph callees <fn>` | `CGQ callees "<fn>"` |
 | `/code-tograph path <a> <b>` | `CGQ path "<a>" "<b>"` |
 | `/code-tograph flow <fn> [depth]` | `CGQ flow "<fn>" --depth <depth> --no-external` |
 | `/code-tograph impact <fn>` | `CGQ impact "<fn>"` |
 | `/code-tograph find <text>` | `CGQ find "<text>"` |
+| `/code-tograph members <Class>` | `CGQ members "<Class>"` |
+| `/code-tograph unused` | `CGQ unused` |
 | `/code-tograph math list` | `CGQ math` |
 | `/code-tograph math draft <file>` | see "Drafting formula tags" |
 
 Names can be `Class::method`, `Class.method` (the note name), a bare name if
-unique, `Class.method(int)` for one overload, `Parent::fn/addPass(Name)` for
-a lambda, or `file.frag::main` for a shader stage's function. An ambiguous
+unique, `Class.method(int)` for one overload, `Class::get() const` for the
+const one of an accessor pair, `Parent::fn/addPass(Name)` for a lambda, or
+`file.frag::main` for a shader stage's function. Quote names with spaces. An ambiguous
 name prints the candidates (exit code 2): pick one and rerun, or ask which
 was meant.
 
 Answer from the command output (it is short on purpose; don't read
-`graph.json` directly). Cite call sites as `file:line`. Mention the known
-limits when they matter: calls through `std::function` / function pointers
+`graph.json` directly). Cite call sites as `file:line`. In `flow` output a
+gap in the numbering means hidden external calls (a line says how many);
+`~` lines are inferred registry dispatch. `unused` lists candidates only:
+check function pointers, virtual overrides and other build targets before
+calling anything dead. Mention the known limits when they matter: calls through `std::function` / function pointers
 are not resolved (lambdas show where they are *registered*, not when they
 run; `PFN_vk*` pointers are the exception), virtual calls point at the
 declared method, macro calls are attributed to the expansion site.
 
+## Pictures
+
+When the user wants to *see* a flow, point them at the vault rather than
+drawing one yourself. Best first: `code_tograph.html` in the vault folder
+(open in a browser; offline): search a function, callees in call order on
+the right, callers on the left, `+` opens a level, double-click follows a
+call. If you (not the user) need to look at the viewer with a browser tool
+that cannot open `file://`, run `CG serve` (127.0.0.1 only) and open the
+URL it prints; stop it afterwards. Inside Obsidian: every function note has a "Flow" section (Mermaid
+flowchart of its calls in order, getters left out, boxes clickable), class
+and shader notes have an "Overview" diagram, and `overview/*.canvas` holds
+Canvas boards (call tree from `main`, lambdas by owner, C++ -> shader
+links). Give the note name to open (e.g. `FrameRenderer.drawFrame`; the
+`find` command prints it). If a board was rearranged by the user it is not
+regenerated; deleting it brings back a fresh one on the next build.
+
 ## Freshness (before answering any query)
 
-Run `CGQ status`. If it says `stale`, say so in one line and offer
-`/code-tograph build` (only changed translation units are re-parsed). Answer
-from the stale graph only if the user agrees. A build runs parse workers on
+Run `CGQ status`. It compares the C++/GLSL sources the graph was built
+from (and `compile_commands.json`) with their state at build time; edits to
+other files do not count. `fresh` -> answer. `stale` lists the changed
+files: if any of them could matter for the question, say so in one line and
+offer `/code-tograph build` (only changed translation units are re-parsed),
+answering from the stale graph only if the user agrees; if they clearly do
+not (e.g. the question is about an unrelated subsystem), answer and mention
+the graph predates those edits. A build runs parse workers on
 half the CPU cores at below-normal priority; mention that it briefly loads
 the machine.
 
