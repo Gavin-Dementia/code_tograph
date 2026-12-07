@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        # a .venv in the checkout is what cmake/code_tograph.cmake picks up
+        run: |
+          python -m venv .venv
+          if [ -d .venv/Scripts ]; then BIN=.venv/Scripts; else BIN=.venv/bin; fi
+          "$BIN/python" -m pip install -e ".[test]" ninja
+          echo "$PWD/$BIN" >> "$GITHUB_PATH"
+      - name: Test
+        run: python -m pytest -rs

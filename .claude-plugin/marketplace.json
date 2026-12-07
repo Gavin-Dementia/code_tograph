@@ -1,0 +1,12 @@
+{
+  "name": "code-tograph",
+  "owner": { "name": "GavinTu" },
+  "description": "code_tograph: C++/GLSL call graph as an Obsidian vault, queryable from Claude Code.",
+  "plugins": [
+    {
+      "name": "code-tograph",
+      "source": "./",
+      "description": "Compiler-resolved C++/GLSL call graph as an Obsidian vault, with callers / callees / path / impact queries."
+    }
+  ]
+}

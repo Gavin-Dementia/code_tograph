@@ -1,0 +1,508 @@
+"""Write the graph as an Obsidian vault (see docs/design.md).
+
+One note per function / lambda / class / external / shader / formula;
+calls are ``[[wikilinks]]`` so Obsidian's Graph view draws them as arrows.
+Only notes marked ``code_tograph: generated`` are ever rewritten or removed,
+and everything after the ``<!-- code_tograph:user -->`` marker is carried
+over on regeneration.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote
+
+from .model import Graph, Node
+
+MARKER = "<!-- code_tograph:user -->"
+DEFAULT_USER = "\n\n## My notes\n\n"
+GENERATED = "code_tograph: generated"
+ORPHANED = "code_tograph: orphaned"
+MAX_NAME = 80  # per path segment; Windows paths stop at 260 characters
+
+# managed top-level dirs: empty dirs left behind here are removed
+MANAGED_DIRS = ("code", "formulas")
+
+
+@dataclass
+class WriteReport:
+    written: int = 0
+    unchanged: int = 0
+    deleted: int = 0
+    orphaned: int = 0
+
+
+# ---------------------------------------------------------------------------
+# names
+
+
+_NAME_MAP = str.maketrans({
+    "<": "(", ">": ")", "[": "(", "]": ")", "*": "ptr", "\"": "'", "|": "-", "?": "",
+    ":": ".", "#": "", "^": "", "/": "-", "\\": "-", "\n": " ", "\t": " ",
+})
+
+
+def sanitize(s: str) -> str:
+    s = s.replace("::", ".").translate(_NAME_MAP)
+    s = re.sub(r"\s+", " ", s).strip().rstrip(".")
+    return s or "_"
+
+
+def cap(s: str, limit: int = MAX_NAME) -> str:
+    """Shorten to ``limit`` characters, keeping names unique with a hash."""
+    if len(s) <= limit:
+        return s
+    h = hashlib.sha1(s.encode()).hexdigest()[:8]
+    return f"{s[:limit - 10].rstrip()}~{h}"
+
+
+def _params_suffix(n: Node) -> str:
+    params = [re.sub(r"\s*([*&])", r"\1", p) for p in n.attrs.get("params", [])]
+    return f"({', '.join(params)})"
+
+
+def _folder_and_base(g: Graph, n: Node) -> tuple[str, str]:
+    a = n.attrs
+    if n.kind == "class":
+        c = sanitize(a.get("qualified", n.name))
+        return f"code/cpp/{c}", c
+    if n.kind == "function" and a.get("lang", "cpp") == "cpp":
+        q = sanitize(a.get("qualified", n.name))
+        cls = g.nodes.get(a.get("class", ""))
+        if cls is not None:
+            return f"code/cpp/{sanitize(cls.attrs.get('qualified', cls.name))}", q
+        return "code/cpp/_free", q
+    if n.kind == "function":  # glsl: "mesh.frag.main", shared helpers by plain name
+        shader = sanitize(PurePosixPath(n.file or "_").name)
+        return f"code/glsl/{shader}", sanitize(a.get("qualified", n.name))
+    if n.kind == "shader":
+        shader = sanitize(PurePosixPath(n.file or n.name).name)
+        return f"code/glsl/{shader}", shader
+    if n.kind == "formula":
+        return "formulas", sanitize(n.id.removeprefix("math:"))
+    if n.kind == "external":
+        return f"code/external/{sanitize(a.get('origin', 'other'))}", sanitize(a.get("qualified", n.name))
+    return f"code/{sanitize(n.kind)}", sanitize(n.name or n.id)
+
+
+def note_paths(g: Graph) -> dict[str, str]:
+    """node id -> vault-relative note path without '.md'. The file name is
+    unique across the vault (case-insensitively), since [[links]] use it."""
+    lambdas = [n for n in g.nodes.values() if n.kind == "lambda"]
+    others = [n for n in g.nodes.values() if n.kind != "lambda"]
+    base: dict[str, tuple[str, str]] = {n.id: _folder_and_base(g, n) for n in others}
+
+    # overloads: same base name -> parameter suffix
+    groups: dict[str, list[str]] = {}
+    for nid, (_, b) in base.items():
+        groups.setdefault(b.lower(), []).append(nid)
+    for ids in groups.values():
+        if len(ids) > 1:
+            for nid in ids:
+                n = g.nodes[nid]
+                if n.kind == "function":
+                    folder, b = base[nid]
+                    base[nid] = (folder, sanitize(b + _params_suffix(n)))
+
+    # lambdas live next to their parent: <parent name>.<label>
+    def lambda_base(n: Node, depth: int = 0) -> tuple[str, str]:
+        parent = g.nodes.get(n.attrs.get("parent", ""))
+        if parent is None or depth > 20:
+            return "code/cpp/_free", sanitize(n.attrs.get("label", n.name))
+        if parent.kind == "lambda":
+            pf, pb = lambda_base(parent, depth + 1)
+        else:
+            pf, pb = base[parent.id]
+        return pf, f"{pb}.{sanitize(n.attrs.get('label', n.name))}"
+
+    for n in lambdas:
+        base[n.id] = lambda_base(n)
+
+    out: dict[str, str] = {}
+    used: set[str] = {"index"}
+    for nid in sorted(base, key=lambda i: (g.nodes[i].file or "", g.nodes[i].line or 0, i)):
+        folder, b = base[nid]
+        folder = "/".join(cap(seg) for seg in folder.split("/"))
+        n = g.nodes[nid]
+        name = cap(b)
+        if name.lower() in used:
+            name = cap(f"{b} @{PurePosixPath(n.file or '_').stem}.{n.line or 0}")
+        k = 2
+        while name.lower() in used:
+            name = cap(f"{b} ~{k}")
+            k += 1
+        used.add(name.lower())
+        out[nid] = f"{folder}/{name}"
+    return out
+
+
+# ---------------------------------------------------------------------------
+# rendering
+
+_YAML_SPECIAL = re.compile(r"[:{}\[\],&*#?|<>=!%@`\"'\\]|^\s|\s$|^-")
+
+
+def _yaml(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    s = str(v)
+    return json.dumps(s, ensure_ascii=False) if (not s or _YAML_SPECIAL.search(s)) else s
+
+
+def _tag(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_/-]", "_", s.replace("::", "/")).strip("_") or "_"
+
+
+def _frontmatter(fields: list[tuple[str, object]]) -> str:
+    lines = ["---", GENERATED]
+    for k, v in fields:
+        if v is None:
+            continue
+        if isinstance(v, list):
+            lines.append(f"{k}: [{', '.join(_tag(str(x)) for x in v)}]")
+        else:
+            lines.append(f"{k}: {_yaml(v)}")
+    lines.append("---")
+    return "\n".join(lines) + "\n"
+
+
+class _Renderer:
+    def __init__(self, g: Graph, paths: dict[str, str]) -> None:
+        self.g = g
+        self.paths = paths
+        self.root = str(g.meta.get("project_root", "")).replace("\\", "/").rstrip("/")
+
+    def link(self, nid: str) -> str:
+        p = self.paths.get(nid)
+        if p is None:
+            n = self.g.nodes.get(nid)
+            return f"`{n.name if n else nid}`"
+        return f"[[{PurePosixPath(p).name}]]"
+
+    def display(self, n: Node) -> str:
+        if n.kind == "lambda":
+            parent = self.g.nodes.get(n.attrs.get("parent", ""))
+            return f"{self.display(parent) if parent else '?'} / {n.attrs.get('label', n.name)}"
+        return n.attrs.get("qualified", n.name) or n.id
+
+    def location(self, n: Node) -> str:
+        if not n.file:
+            return ""
+        url = f"vscode://file/{quote(self.root + '/' + n.file, safe='/:')}:{n.line or 1}"
+        span = f"L{n.line}" + (f"-{n.end_line}" if n.end_line and n.end_line != n.line else "")
+        return f"[open in VS Code]({url}) · `{n.file}` {span}"
+
+    def ordered_out(self, nid: str) -> list[str]:
+        edges = self.g.out_edges(nid, ["calls", "defines_lambda"])
+        edges.sort(key=lambda e: (e.attrs.get("order", 0), e.dst))
+        lines = []
+        for i, e in enumerate(edges, 1):
+            sites = ", ".join(f"L{s}" for s in e.sites)
+            extra = " (lambda)" if e.relation == "defines_lambda" else ""
+            lines.append(f"{i}. {self.link(e.dst)}{extra}" + (f" - {sites}" if sites else ""))
+        return lines
+
+    def callers(self, nid: str) -> list[str]:
+        out = []
+        for e in self.g.in_edges(nid, ["calls"]):
+            src = self.g.nodes.get(e.src)
+            where = PurePosixPath(src.file).name + " " if src is not None and src.file else ""
+            sites = ", ".join(f"L{s}" for s in e.sites)
+            out.append((PurePosixPath(self.paths.get(e.src, e.src)).name.lower(),
+                        f"- {self.link(e.src)}" + (f" - {where}{sites}" if sites else "")))
+        return [line for _, line in sorted(out)]
+
+    def shader_loads(self, nid: str) -> list[str]:
+        out = []
+        for e in self.g.out_edges(nid, ["loads_shader"]):
+            sites = ", ".join(f"L{s}" for s in e.sites)
+            out.append(f"- loads {self.link(e.dst)}" + (f" - {sites}" if sites else ""))
+        return sorted(out)
+
+    def formulas(self, nid: str) -> list[str]:
+        out = []
+        for e in self.g.out_edges(nid, ["implements", "uses_formula"]):
+            verb = "implements" if e.relation == "implements" else "uses"
+            out.append(f"- {verb} {self.link(e.dst)}")
+        return sorted(out)
+
+    @staticmethod
+    def section(title: str, lines: list[str]) -> str:
+        return f"\n## {title}\n" + "\n".join(lines) + "\n" if lines else ""
+
+    # ---- per kind ----
+    def render(self, nid: str) -> str:
+        n = self.g.nodes[nid]
+        fn = getattr(self, f"_render_{n.kind}", self._render_generic)
+        return fn(n)
+
+    def _render_function(self, n: Node) -> str:
+        a = n.attrs
+        lang = a.get("lang", "cpp")
+        cls = self.g.nodes.get(a.get("class", ""))
+        shader = self.g.nodes.get(a.get("shader", ""))
+        tags = [lang] + ([cls.attrs.get("qualified", cls.name)] if cls else [])
+        tags += [shader.name] if shader else []
+        if not n.defined:
+            tags.append("declaration")
+        fm = _frontmatter([
+            ("id", n.id), ("kind", "function"), ("lang", lang), ("file", n.file), ("line", n.line),
+            ("signature", a.get("signature")), ("tags", tags),
+        ])
+        body = f"# {self.display(n)}\n"
+        if a.get("signature"):
+            body += f"\n`{a['signature']}`\n"
+        loc = self.location(n)
+        if cls is not None:
+            loc += (" · " if loc else "") + f"class {self.link(cls.id)}"
+        if shader is not None:
+            loc += (" · " if loc else "") + f"shader {self.link(shader.id)}"
+        if loc:
+            body += f"\n{loc}\n"
+        if not n.defined:
+            body += "\n> Only a declaration was seen (definition not in the parsed sources).\n"
+        body += self.section("Calls (in order)", self.ordered_out(n.id))
+        body += self.section("Called by", self.callers(n.id))
+        body += self.section("Loads shaders", self.shader_loads(n.id))
+        body += self.section("Formulas", self.formulas(n.id))
+        return fm + body
+
+    def _render_lambda(self, n: Node) -> str:
+        parent = n.attrs.get("parent", "")
+        fm = _frontmatter([
+            ("id", n.id), ("kind", "lambda"), ("lang", n.attrs.get("lang", "cpp")), ("file", n.file),
+            ("line", n.line), ("tags", [n.attrs.get("lang", "cpp"), "lambda"]),
+        ])
+        body = f"# {self.display(n)}\n\nDefined in {self.link(parent)} - L{n.line}\n"
+        loc = self.location(n)
+        if loc:
+            body += f"\n{loc}\n"
+        body += self.section("Calls (in order)", self.ordered_out(n.id))
+        body += self.section("Called by", self.callers(n.id))
+        body += self.section("Loads shaders", self.shader_loads(n.id))
+        body += self.section("Formulas", self.formulas(n.id))
+        return fm + body
+
+    def _render_class(self, n: Node) -> str:
+        fm = _frontmatter([
+            ("id", n.id), ("kind", "class"), ("file", n.file), ("line", n.line),
+            ("tags", ["cpp", "class"]),
+        ])
+        body = f"# {self.display(n)}\n"
+        loc = self.location(n)
+        if loc:
+            body += f"\n{loc}\n"
+        methods = [self.g.nodes[m] for m in n.attrs.get("methods", []) if m in self.g.nodes]
+        methods.sort(key=lambda m: (m.file or "", m.line or 0, m.id))
+        body += self.section("Methods", [f"- {self.link(m.id)}" for m in methods])
+        return fm + body
+
+    def _render_external(self, n: Node) -> str:
+        origin = n.attrs.get("origin", "other")
+        fm = _frontmatter([("id", n.id), ("kind", "external"), ("origin", origin),
+                           ("tags", ["external", origin])])
+        body = f"# {self.display(n)}\n\nExternal ({origin}).\n"
+        body += self.section("Called by", self.callers(n.id))
+        return fm + body
+
+    def _render_shader(self, n: Node) -> str:
+        fm = _frontmatter([("id", n.id), ("kind", "shader"), ("stage", n.attrs.get("stage")),
+                           ("file", n.file), ("tags", ["glsl", "shader"])])
+        body = f"# {n.file or n.name}\n"
+        loc = self.location(n)
+        if loc:
+            body += f"\n{loc}\n"
+        body += self.section("Includes", [f"- {self.link(e.dst)}" for e in self.g.out_edges(n.id, ["includes"])])
+        body += self.section("Included by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["includes"])])
+        body += self.section("Loaded by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["loads_shader"])])
+        fns = sorted((m for m in self.g.nodes.values() if m.kind == "function" and m.file == n.file),
+                     key=lambda m: m.line or 0)
+        body += self.section("Functions", [f"- {self.link(m.id)}" for m in fns])
+        return fm + body
+
+    def _render_formula(self, n: Node) -> str:
+        a = n.attrs
+        fm = _frontmatter([("id", n.id), ("kind", "formula"), ("defined_at", a.get("defined_at")),
+                           ("tags", ["formula"])])
+        body = f"# {a.get('title') or n.name}\n\n$$\n{a.get('latex', '')}\n$$\n"
+        vars_ = a.get("vars") or {}
+        if vars_:
+            body += self.section("Symbols", [f"- ${k}$: {v}" for k, v in vars_.items()])
+        body += self.section("Implemented by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["implements"])])
+        body += self.section("Used by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["uses_formula"])])
+        return fm + body
+
+    def _render_generic(self, n: Node) -> str:
+        fm = _frontmatter([("id", n.id), ("kind", n.kind), ("file", n.file), ("line", n.line)])
+        return fm + f"# {self.display(n)}\n"
+
+    def render_index(self) -> str:
+        g = self.g
+        # no timestamp here: index.md only changes when the graph does
+        fm = _frontmatter([("id", "index"), ("kind", "index"), ("source_commit", g.meta.get("source_commit"))])
+        stats = g.stats()
+        body = "# Code graph\n\n"
+        body += f"Project: `{g.meta.get('project_root', '?')}` at commit `{g.meta.get('source_commit', '?')}`.\n"
+        if stats:
+            rows = [f"| {k} | {v} |" for k, v in sorted(stats.items())]
+            body += self.section("Contents", ["| kind | count |", "|---|---|"] + rows)
+        called = {e.dst for e in g.edges.values() if e.relation == "calls"}
+        entries = [n for n in g.nodes.values()
+                   if n.kind == "function" and n.defined and n.id not in called]
+        entries.sort(key=lambda n: self.display(n).lower())
+        shown = [f"- {self.link(n.id)}" for n in entries[:200]]
+        if len(entries) > 200:
+            shown.append(f"- ... and {len(entries) - 200} more")
+        body += self.section("Entry points (functions nothing in the project calls)", shown)
+        classes = sorted((n for n in g.nodes.values() if n.kind == "class"), key=lambda n: self.display(n).lower())
+        body += self.section("Classes", [f"- {self.link(n.id)}" for n in classes])
+        limits = g.meta.get("limits") or []
+        body += self.section("Known limits", [f"- {x}" for x in limits])
+        return fm + body
+
+
+# ---------------------------------------------------------------------------
+# reading existing notes
+
+
+def _read_generated(path: Path) -> tuple[str | None, str] | None:
+    """-> (id, user part) for a note we generated, else None."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("---\n"):
+        return None
+    end = text.find("\n---\n", 4)
+    if end < 0:
+        return None
+    head = text[4:end].split("\n")
+    if GENERATED not in head:
+        return None
+    nid = None
+    for line in head:
+        if line.startswith("id: "):
+            v = line[4:]
+            nid = json.loads(v) if v.startswith('"') else v
+    i = text.find(MARKER)
+    user = text[i + len(MARKER):] if i >= 0 else DEFAULT_USER
+    return nid, user
+
+
+def _has_user_content(user: str) -> bool:
+    return user.strip() != DEFAULT_USER.strip()
+
+
+OBSIDIAN_GRAPH = {
+    "collapse-filter": False,
+    "search": "-tag:#external",
+    "showTags": False,
+    "showAttachments": False,
+    "hideUnresolved": True,
+    "showOrphans": True,
+    "collapse-color-groups": False,
+    "colorGroups": [
+        {"query": "path:code/cpp", "color": {"a": 1, "rgb": 5431473}},
+        {"query": "path:code/glsl", "color": {"a": 1, "rgb": 14725458}},
+        {"query": "path:formulas", "color": {"a": 1, "rgb": 11621088}},
+        {"query": "path:code/external", "color": {"a": 1, "rgb": 9408399}},
+    ],
+    "collapse-display": False,
+    "showArrow": True,
+    "textFadeMultiplier": 0,
+    "nodeSizeMultiplier": 1,
+    "lineSizeMultiplier": 1,
+    "collapse-forces": True,
+}
+
+
+def _write_if_changed(path: Path, text: str) -> bool:
+    try:
+        if path.read_text(encoding="utf-8") == text:
+            return False
+    except (OSError, UnicodeDecodeError):
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    return True
+
+
+def write_vault(g: Graph, vault: Path | str) -> WriteReport:
+    vault = Path(vault)
+    vault.mkdir(parents=True, exist_ok=True)
+    report = WriteReport()
+
+    # existing generated notes
+    old_by_id: dict[str, tuple[Path, str]] = {}
+    old_by_path: dict[str, tuple[str | None, str]] = {}
+    for p in vault.rglob("*.md"):
+        rel = p.relative_to(vault).as_posix()
+        if rel.startswith((".obsidian/", "_orphaned/", ".")):
+            continue
+        info = _read_generated(p)
+        if info is None:
+            continue
+        nid, user = info
+        old_by_path[rel] = (nid, user)
+        if nid is not None:
+            old_by_id[nid] = (p, user)
+
+    paths = note_paths(g)
+    r = _Renderer(g, paths)
+    new: dict[str, tuple[str, str]] = {f"{p}.md": (nid, r.render(nid)) for nid, p in paths.items()}
+    new["index.md"] = ("index", r.render_index())
+
+    for rel, (nid, text) in new.items():
+        user = None
+        if nid in old_by_id:
+            user = old_by_id[nid][1]
+        elif rel in old_by_path:
+            user = old_by_path[rel][1]
+        full = text + "\n" + MARKER + (user if user is not None else DEFAULT_USER)
+        if _write_if_changed(vault / rel, full):
+            report.written += 1
+        else:
+            report.unchanged += 1
+
+    new_ids = {nid for nid, _ in new.values()}
+    new_paths_lower = {k.lower() for k in new}
+    for rel, (nid, user) in old_by_path.items():
+        if rel.lower() in new_paths_lower:
+            continue
+        p = vault / rel
+        if nid not in new_ids and _has_user_content(user):
+            dest = vault / "_orphaned" / p.name
+            k = 2
+            while dest.exists():
+                dest = vault / "_orphaned" / f"{p.stem} ~{k}.md"
+                k += 1
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            text = p.read_text(encoding="utf-8").replace(GENERATED, ORPHANED, 1)
+            with open(dest, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            p.unlink()
+            report.orphaned += 1
+        else:
+            p.unlink()
+            report.deleted += 1
+
+    for top in MANAGED_DIRS:
+        d = vault / top
+        if d.is_dir():
+            for sub, _, _ in sorted(os.walk(d), key=lambda t: -len(t[0])):
+                if not os.listdir(sub):
+                    os.rmdir(sub)
+
+    _write_if_changed(vault / "graph.json", g.to_json())
+    obs = vault / ".obsidian" / "graph.json"
+    if not obs.exists():
+        _write_if_changed(obs, json.dumps(OBSIDIAN_GRAPH, indent=2))
+    return report
+

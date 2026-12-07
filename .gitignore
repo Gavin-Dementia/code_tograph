@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+# generated vaults when testing locally
+vault/
+out/
+dist/
+.pytest_cache/
+/build/

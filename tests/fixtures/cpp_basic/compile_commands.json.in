@@ -1,0 +1,36 @@
+[
+  {
+    "directory": "{ROOT}/build",
+    "arguments": [
+      "clang++",
+      "-std=c++17",
+      "-I../src",
+      "-I../third_party/vulkan",
+      "-DFOO=1",
+      "-c",
+      "../src/context.cpp",
+      "-o",
+      "context.o"
+    ],
+    "file": "../src/context.cpp"
+  },
+  {
+    "directory": "{ROOT}/build",
+    "arguments": [
+      "C:/PROGRA~1/MSVC/bin/cl.exe",
+      "/nologo",
+      "/TP",
+      "-I{ROOT}/src",
+      "-I{ROOT}/third_party/vulkan",
+      "/DWIN32",
+      "/std:c++17",
+      "/EHsc",
+      "/FoCMakeFiles/app.dir/src/renderer.cpp.obj",
+      "/FdTARGET_COMPILE_PDB",
+      "/FS",
+      "-c",
+      "{ROOT}/src/renderer.cpp"
+    ],
+    "file": "{ROOT}/src/renderer.cpp"
+  }
+]

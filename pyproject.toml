@@ -1,0 +1,41 @@
+[project]
+name = "code_tograph"
+dynamic = ["version"]
+description = "C++/GLSL call graph from the compiler, written as an Obsidian vault with call arrows, shader links and LaTeX formula notes"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "GavinTu" }]
+requires-python = ">=3.12"
+dependencies = ["libclang>=18", "tree-sitter>=0.23,<0.28", "tree-sitter-glsl==0.2.0"]
+keywords = ["c++", "glsl", "call-graph", "obsidian", "libclang", "vulkan", "claude-code"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Software Development :: Documentation",
+    "Environment :: Console",
+]
+
+[project.urls]
+Homepage = "https://github.com/Gavin-Dementia/code_tograph"
+Issues = "https://github.com/Gavin-Dementia/code_tograph/issues"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+code-tograph = "code_tograph.__main__:main"
+code-tograph-query = "code_tograph.query:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["code_tograph"]
+
+[tool.setuptools.dynamic]
+version = { attr = "code_tograph.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

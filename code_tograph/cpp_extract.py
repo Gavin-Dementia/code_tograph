@@ -1,0 +1,642 @@
+"""C++ extraction via libclang over compile_commands.json (see docs/design.md).
+
+Every function defined in the project and every call between them, resolved
+by the compiler front end. One worker per translation unit returns a plain
+dict (libclang objects are not picklable); the results are merged with
+:meth:`code_tograph.model.Graph.merge`.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .model import Edge, Graph, Node
+
+DEFAULT_EXCLUDE = ("third_party", "out", "build")
+
+# Added to cl-style commands: libclang (PyPI wheel, clang 18) is older than
+# what recent MSVC STL headers require. These only relax version checks so
+# the headers parse; they do not change which project code is compiled.
+MSVC_COMPAT_ARGS = (
+    "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+    "-D__builtin_verbose_trap(category,message)=__builtin_trap()",
+)
+EXTERNALS_MODES = ("none", "vulkan", "all")
+
+
+@dataclass
+class CompileJob:
+    file: str  # absolute
+    directory: str  # absolute
+    args: list[str]  # cleaned, without compiler / source / outputs
+
+    def key(self) -> str:
+        blob = json.dumps([self.file, self.directory, self.args])
+        return hashlib.sha1(blob.encode()).hexdigest()
+
+
+@dataclass
+class ExtractOptions:
+    root: Path
+    exclude: tuple[str, ...] = DEFAULT_EXCLUDE
+    externals: str = "vulkan"  # none | vulkan | all
+    only: list[str] = field(default_factory=list)  # project-relative path prefixes
+    extra_args: list[str] = field(default_factory=list)  # appended to every TU's command
+
+    def __post_init__(self) -> None:
+        self.root = Path(self.root).resolve()
+        if self.externals not in EXTERNALS_MODES:
+            raise ValueError(f"externals must be one of {EXTERNALS_MODES}")
+        self.only = [p.replace("\\", "/").strip("/") for p in self.only]
+
+    def in_only(self, rel: str) -> bool:
+        return not self.only or any(rel == p or rel.startswith(p + "/") for p in self.only)
+
+
+@dataclass
+class ExtractReport:
+    parsed: int = 0
+    cached: int = 0
+    errors: dict[str, list[str]] = field(default_factory=dict)  # rel file -> messages
+    failed: list[str] = field(default_factory=list)  # TUs libclang could not load
+
+
+# ---------------------------------------------------------------------------
+# compile_commands.json
+
+
+def split_windows_command(cmd: str) -> list[str]:
+    """Split like CommandLineToArgvW (MSVC/Ninja commands on Windows)."""
+    out: list[str] = []
+    cur: list[str] = []
+    in_arg = in_quote = False
+    i, n = 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            j = i
+            while j < n and cmd[j] == "\\":
+                j += 1
+            count = j - i
+            if j < n and cmd[j] == '"':
+                cur.append("\\" * (count // 2))
+                if count % 2:
+                    cur.append('"')
+                    i = j + 1
+                else:
+                    i = j
+                in_arg = True
+                continue
+            cur.append("\\" * count)
+            in_arg = True
+            i = j
+            continue
+        if c == '"':
+            in_quote = not in_quote
+            in_arg = True
+        elif c in " \t" and not in_quote:
+            if in_arg:
+                out.append("".join(cur))
+                cur, in_arg = [], False
+        else:
+            cur.append(c)
+            in_arg = True
+        i += 1
+    if in_arg:
+        out.append("".join(cur))
+    return out
+
+
+def _is_cl(compiler: str) -> bool:
+    base = re.split(r"[\\/]", compiler)[-1].lower()
+    return base in ("cl", "cl.exe", "clang-cl", "clang-cl.exe")
+
+
+# Options that only name outputs; dropped. Values: number of extra args taken.
+_GCC_DROP = {"-c": 0, "-o": 1, "-MF": 1, "-MT": 1, "-MQ": 1, "-MD": 0, "-MMD": 0, "-M": 0, "-MM": 0}
+_CL_DROP_PREFIX = ("/Fo", "-Fo", "/Fd", "-Fd", "/Fe", "-Fe", "/Fp", "-Fp", "/Yu", "-Yu", "/Yc", "-Yc",
+                   "/Fa", "-Fa", "/Fi", "-Fi", "/FR", "-FR", "/Fr", "-Fr")
+_CL_DROP_EXACT = {"/c", "-c", "/FS", "-FS", "/showIncludes", "-showIncludes", "/Gm-", "/Zi", "-Zi",
+                  "/ZI", "-ZI", "/Z7", "-Z7"}
+
+
+def _same_path(a: str, b: str, directory: str) -> bool:
+    na = os.path.normcase(os.path.normpath(os.path.join(directory, a)))
+    nb = os.path.normcase(os.path.normpath(os.path.join(directory, b)))
+    return na == nb
+
+
+def clean_args(raw: list[str], source: str, directory: str = "") -> tuple[list[str], bool]:
+    """Drop compiler, source file and output-only flags. Returns (args, is_cl)."""
+    if not raw:
+        return [], False
+    cl = _is_cl(raw[0]) or "--driver-mode=cl" in raw
+    out: list[str] = ["--driver-mode=cl"] if cl else []
+    i = 1
+    while i < len(raw):
+        a = raw[i]
+        i += 1
+        if a == "--driver-mode=cl" or a == "--":
+            continue
+        if _same_path(a, source, directory):
+            continue
+        if cl:
+            if a in _CL_DROP_EXACT or a.startswith(_CL_DROP_PREFIX):
+                continue
+            if a == "-o":
+                i += 1
+                continue
+        else:
+            if a in _GCC_DROP:
+                i += _GCC_DROP[a]
+                continue
+        out.append(a)
+    return out, cl
+
+
+def load_compile_commands(build_dir: Path | str) -> list[CompileJob]:
+    path = Path(build_dir) / "compile_commands.json"
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"{path} not found - configure the target with CMAKE_EXPORT_COMPILE_COMMANDS=ON "
+            "and a Ninja/Makefiles generator"
+        )
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    jobs: list[CompileJob] = []
+    seen: set[str] = set()
+    for e in entries:
+        directory = os.path.normpath(e["directory"])
+        file = os.path.normpath(os.path.join(directory, e["file"]))
+        if "arguments" in e:
+            raw = list(e["arguments"])
+        else:
+            raw = split_windows_command(e["command"]) if os.name == "nt" else shlex.split(e["command"])
+        args, cl = clean_args(raw, e["file"], directory)
+        if cl:
+            args += MSVC_COMPAT_ARGS
+        job = CompileJob(file=file, directory=directory, args=args)
+        k = os.path.normcase(file)
+        if k in seen:  # same TU listed twice (several targets) - parse once
+            continue
+        seen.add(k)
+        jobs.append(job)
+    return jobs
+
+
+# ---------------------------------------------------------------------------
+# per-TU walk (runs in workers)
+
+
+def _ci():
+    import clang.cindex as ci  # imported lazily: workers and tests that don't parse
+
+    return ci
+
+
+_PFN_RE = re.compile(r"(?:^|[^A-Za-z0-9_])PFN_(vk[A-Za-z0-9_]+)")
+_STRING_RE = re.compile(r'^(?:u8|u|U|L)?R?"(?:([^(]*)\()?(.*?)(?:\)\1)?"$', re.S)
+
+
+def _literal_text(spelling: str) -> str:
+    m = _STRING_RE.match(spelling)
+    return m.group(2) if m else spelling.strip('"')
+
+
+class _Walker:
+    def __init__(self, opts: ExtractOptions, directory: str, graph: Graph) -> None:
+        ci = _ci()
+        self.ci = ci
+        self.K = ci.CursorKind
+        self.opts = opts
+        self.directory = directory
+        self.g = graph
+        self.root = os.path.normcase(str(opts.root))
+        self._file_cache: dict[str, tuple[str | None, bool]] = {}
+        self._lambda_ids: dict[str, int] = {}
+        # (file, line, column) of a lambda -> its node id, so a call to the
+        # closure's operator() links to the lambda node
+        self._lambda_at: dict[tuple[str, int, int], str] = {}
+        K = self.K
+        self.FUNC = {K.FUNCTION_DECL, K.CXX_METHOD, K.CONSTRUCTOR, K.DESTRUCTOR,
+                     K.FUNCTION_TEMPLATE, K.CONVERSION_FUNCTION}
+        self.SCOPE = {K.NAMESPACE, K.CLASS_DECL, K.STRUCT_DECL, K.UNION_DECL, K.CLASS_TEMPLATE,
+                      K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION, K.LINKAGE_SPEC, K.UNEXPOSED_DECL}
+        self.CLASS = {K.CLASS_DECL, K.STRUCT_DECL, K.UNION_DECL, K.CLASS_TEMPLATE,
+                      K.CLASS_TEMPLATE_PARTIAL_SPECIALIZATION}
+
+    # ---- files ----------------------------------------------------------
+    def _classify(self, name: str) -> tuple[str | None, bool]:
+        """-> (project-relative path or None, is_project_code)."""
+        hit = self._file_cache.get(name)
+        if hit is not None:
+            return hit
+        abs_ = os.path.normpath(os.path.join(self.directory, name))
+        norm = os.path.normcase(abs_)
+        res: tuple[str | None, bool] = (None, False)
+        if norm == self.root or norm.startswith(self.root + os.sep):
+            rel = os.path.relpath(abs_, str(self.opts.root)).replace("\\", "/")
+            parts = rel.split("/")
+            excluded = any(p in self.opts.exclude for p in parts[:-1])
+            res = (rel, not excluded)
+        self._file_cache[name] = res
+        return res
+
+    def project_file(self, cursor) -> str | None:
+        f = cursor.location.file
+        if f is None:
+            return None
+        rel, ok = self._classify(f.name)
+        return rel if ok else None
+
+    def any_file(self, cursor) -> str | None:
+        f = cursor.location.file
+        return None if f is None else f.name.replace("\\", "/")
+
+    # ---- names ----------------------------------------------------------
+    def qualified(self, c) -> str:
+        parts = [c.spelling]
+        p = c.semantic_parent
+        while p is not None and p.kind != self.K.TRANSLATION_UNIT:
+            # anonymous namespaces are left out of the name (file-local helpers)
+            if p.kind in self.CLASS or (p.kind == self.K.NAMESPACE and p.spelling):
+                parts.append(p.spelling or "(anonymous)")
+            p = p.semantic_parent
+        return "::".join(reversed(parts))
+
+    def params(self, c) -> list[str]:
+        return [ch.type.spelling for ch in c.get_children() if ch.kind == self.K.PARM_DECL]
+
+    def signature(self, c, qualified: str, params: list[str]) -> str:
+        ret = "" if c.kind in (self.K.CONSTRUCTOR, self.K.DESTRUCTOR) else c.result_type.spelling + " "
+        const = " const" if c.kind == self.K.CXX_METHOD and c.is_const_method() else ""
+        return f"{ret}{qualified}({', '.join(params)}){const}"
+
+    def _function_node(self, c, rel: str | None, defined: bool) -> Node:
+        q = self.qualified(c)
+        params = self.params(c)
+        parent = c.semantic_parent
+        is_method = parent is not None and parent.kind in self.CLASS
+        attrs = {
+            "qualified": q,
+            "signature": self.signature(c, q, params),
+            "params": params,
+            "lang": "cpp",
+            "is_method": is_method,
+        }
+        if is_method:
+            attrs["class"] = parent.get_usr()
+        ext = c.extent
+        return Node(c.get_usr(), "function", c.spelling, rel, ext.start.line, ext.end.line,
+                    defined=defined, attrs=attrs)
+
+    # ---- walk -----------------------------------------------------------
+    def walk_tu(self, tu) -> None:
+        for c in tu.cursor.get_children():
+            self.visit_decl(c)
+
+    def visit_decl(self, c) -> None:
+        if c.location.file is None:
+            return
+        rel = self.project_file(c)
+        if rel is None:
+            return
+        if c.kind in self.SCOPE:
+            for ch in c.get_children():
+                self.visit_decl(ch)
+        elif c.kind in self.FUNC and c.is_definition() and self.opts.in_only(rel):
+            self.function(c, rel)
+
+    def function(self, c, rel: str) -> None:
+        node = self.g.add_node(self._function_node(c, rel, True))
+        if node.attrs.get("is_method"):
+            self.add_class(c.semantic_parent)
+            self.g.add_edge(Edge(node.id, "member_of", node.attrs["class"]))
+        for ch in c.get_children():
+            self.visit_expr(ch, node.id, None)
+
+    def add_class(self, cls) -> None:
+        d = cls.get_definition() or cls
+        rel = self.project_file(d)
+        self.g.add_node(Node(cls.get_usr(), "class", cls.spelling, rel, d.extent.start.line,
+                             d.extent.end.line, attrs={"qualified": self.qualified(cls)}))
+
+    def visit_expr(self, c, owner: str, label: str | None) -> None:
+        K = self.K
+        k = c.kind
+        if k == K.LAMBDA_EXPR:
+            self.lambda_(c, owner, label)
+            return
+        if k == K.STRING_LITERAL:
+            text = _literal_text(c.spelling)
+            if text.lower().endswith(".spv"):
+                # resolved to a shader node by glsl_extract.link_shader_loads
+                self.g.add_edge(Edge(owner, "loads_shader", f"spv:{text}", [c.location.line]))
+            return
+        if k == K.CALL_EXPR:
+            self.call(c, owner)
+            ref = c.referenced
+            # implicit conversions (e.g. lambda -> std::function) keep the label
+            if not (label and ref is not None and ref.kind == K.CONSTRUCTOR):
+                label = self.call_label(c)
+        for ch in c.get_children():
+            self.visit_expr(ch, owner, label)
+
+    def call_label(self, c) -> str:
+        lit = None
+        for arg in c.get_arguments():
+            lit = self._first_literal(arg)
+            if lit is not None:
+                break
+        return f"{c.spelling}({lit})" if lit is not None else f"{c.spelling}()"
+
+    def _first_literal(self, c, depth: int = 0) -> str | None:
+        if c.kind == self.K.STRING_LITERAL:
+            return _literal_text(c.spelling)
+        if c.kind == self.K.LAMBDA_EXPR or depth > 4:
+            return None
+        for ch in c.get_children():
+            r = self._first_literal(ch, depth + 1)
+            if r is not None:
+                return r
+        return None
+
+    def lambda_(self, c, owner: str, label: str | None) -> None:
+        line = c.extent.start.line
+        col = c.extent.start.column
+        base = f"{owner}#lambda@{line}"
+        # plain "@line" id; a second lambda on the same line gets ":column"
+        first_col = self._lambda_ids.setdefault(base, col)
+        lid = base if first_col == col else f"{base}:{col}"
+        if label is None or label.endswith("()"):
+            label = f"{label[:-2]}(lambda@{line})" if label else f"lambda@{line}"
+        rel = self.project_file(c)
+        start = c.extent.start
+        self._lambda_at[(start.file.name if start.file else "", start.line, start.column)] = lid
+        self.g.add_node(Node(lid, "lambda", label, rel, line, c.extent.end.line,
+                             attrs={"parent": owner, "label": label, "lang": "cpp"}))
+        self.g.add_edge(Edge(owner, "defines_lambda", lid, [line],
+                             attrs={"pos": [line, c.extent.start.column]}))
+        for ch in c.get_children():
+            self.visit_expr(ch, lid, None)
+
+    def call(self, c, owner: str) -> None:
+        K = self.K
+        r = c.referenced
+        if r is None:
+            return
+        if r.kind in (K.FIELD_DECL, K.VAR_DECL, K.PARM_DECL):
+            self.pfn_call(c, owner, r)
+            return
+        if r.kind not in self.FUNC:
+            return
+        parent = r.semantic_parent
+        if parent is not None and parent.spelling.startswith("(lambda at"):
+            loc = parent.location
+            lid = self._lambda_at.get((loc.file.name if loc.file else "", loc.line, loc.column))
+            if lid is not None:
+                end = c.extent.end
+                self.g.add_edge(Edge(owner, "calls", lid, [c.location.line],
+                                     attrs={"pos": [end.line, end.column]}))
+            return  # closure defined elsewhere: not resolvable to a node
+        lib = self.ci.conf.lib
+        for _ in range(8):  # specialization -> template it came from
+            t = lib.clang_getSpecializedCursorTemplate(r)
+            if t is None:
+                break
+            r = t
+        parent = r.semantic_parent
+        if parent is not None and parent.kind in self.CLASS and r.location == parent.location:
+            return  # implicit special member (ctor, dtor, operator=), located at the class
+        target = r.get_usr()
+        if not target:
+            return
+        decl = r.get_definition() or r
+        rel = self.project_file(decl)
+        if rel is not None:
+            if target not in self.g.nodes:
+                node = self.g.add_node(self._function_node(decl, rel, False))
+                if node.attrs.get("is_method"):
+                    self.add_class(decl.semantic_parent)
+                    self.g.add_edge(Edge(node.id, "member_of", node.attrs["class"]))
+        else:
+            origin = self.origin(r)
+            mode = self.opts.externals
+            if mode == "none" or (mode == "vulkan" and origin != "vulkan"):
+                return
+            if target not in self.g.nodes:
+                self.g.add_node(Node(target, "external", r.spelling,
+                                     attrs={"qualified": self.qualified(r), "origin": origin}))
+        # Order key = end of the call expression: object expression and
+        # arguments are evaluated before the call, so a.f(b()) -> a, b, f.
+        end = c.extent.end
+        self.g.add_edge(Edge(owner, "calls", target, [c.location.line],
+                             attrs={"pos": [end.line, end.column]}))
+
+    def pfn_call(self, c, owner: str, r) -> None:
+        """Call through a Vulkan function pointer (``PFN_vkX`` typed field or
+        variable, how extension functions are called): edge to external vkX,
+        the same node a direct call to vkX would use."""
+        m = _PFN_RE.search(r.type.spelling)
+        if m is None or self.opts.externals == "none":
+            return
+        name = m.group(1)
+        target = f"c:@F@{name}"
+        self.g.add_node(Node(target, "external", name,
+                             attrs={"qualified": name, "origin": "vulkan", "via": f"PFN_{name}"}))
+        end = c.extent.end
+        self.g.add_edge(Edge(owner, "calls", target, [c.location.line],
+                             attrs={"pos": [end.line, end.column]}))
+
+    def origin(self, r) -> str:
+        name = r.spelling
+        path = (self.any_file(r) or "").lower()
+        q = self.qualified(r)
+        if name.startswith(("vk", "Vk", "PFN_vk")) or "vulkan" in path:
+            return "vulkan"
+        if q.startswith("std::"):
+            return "std"
+        if q.startswith("glm::") or "/glm/" in path:
+            return "glm"
+        if not path:
+            return "builtin"
+        return "other"
+
+
+def parse_tu(job: CompileJob, opts: ExtractOptions) -> dict:
+    """Parse one TU and return {"file", "graph", "errors", "deps", "failed"}."""
+    ci = _ci()
+    index = ci.Index.create()
+    cwd = os.getcwd()
+    os.chdir(job.directory)  # relative -I paths in the command are relative to it
+    try:
+        tu = index.parse(job.file, args=job.args + list(opts.extra_args))
+    except ci.TranslationUnitLoadError as e:
+        return {"file": job.file, "graph": None, "errors": [str(e)], "deps": {}, "failed": True}
+    finally:
+        os.chdir(cwd)
+    errors = []
+    for d in tu.diagnostics:
+        if d.severity >= ci.Diagnostic.Error:
+            loc = d.location
+            where = f"{loc.file.name}:{loc.line}" if loc.file else "?"
+            errors.append(f"{where}: {d.spelling}")
+    g = Graph()
+    _Walker(opts, job.directory, g).walk_tu(tu)
+    deps = {job.file: _mtime(job.file)}
+    for inc in tu.get_includes():
+        p = os.path.normpath(os.path.join(job.directory, inc.include.name))
+        deps[p] = _mtime(p)
+    return {"file": job.file, "graph": g.to_dict(), "errors": errors, "deps": deps, "failed": False}
+
+
+def _mtime(p: str) -> int:
+    try:
+        return os.stat(p).st_mtime_ns
+    except OSError:
+        return -1
+
+
+def _parse_job(args: tuple[CompileJob, ExtractOptions]) -> dict:
+    return parse_tu(*args)
+
+
+# ---------------------------------------------------------------------------
+# cache
+
+
+def _extractor_version() -> str:
+    """Hash of this module's source: editing the extractor invalidates the cache."""
+    try:
+        return hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return "unknown"
+
+
+EXTRACTOR_VERSION = _extractor_version()
+
+
+def _opts_key(opts: ExtractOptions) -> str:
+    return json.dumps([EXTRACTOR_VERSION, str(opts.root), list(opts.exclude), opts.externals, opts.only, opts.extra_args])
+
+
+def _cache_path(cache_dir: Path, job: CompileJob, opts: ExtractOptions) -> Path:
+    h = hashlib.sha1((job.key() + _opts_key(opts)).encode()).hexdigest()
+    return cache_dir / f"{h}.json"
+
+
+def _cache_load(path: Path) -> dict | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for p, m in data["deps"].items():
+        if _mtime(p) != m:
+            return None
+    return data
+
+
+# ---------------------------------------------------------------------------
+# entry point
+
+
+def default_jobs() -> int:
+    """Half the logical cores: a full parse loads MSVC/Vulkan headers in every
+    worker, and using every core makes the machine stall for its duration."""
+    return max(1, (os.cpu_count() or 1) // 2)
+
+
+_BELOW_NORMAL_PRIORITY_CLASS = 0x4000
+
+
+def _kernel32():
+    """kernel32 with handle types declared: the default int would truncate
+    the 64-bit process pseudo-handle and every call would fail."""
+    import ctypes
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.GetCurrentProcess.restype = wintypes.HANDLE
+    k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k32.SetPriorityClass.restype = wintypes.BOOL
+    k32.GetPriorityClass.argtypes = [wintypes.HANDLE]
+    k32.GetPriorityClass.restype = wintypes.DWORD
+    return k32
+
+
+def lower_priority() -> None:
+    """Worker initializer: run below normal priority so the editor, the
+    build or a running renderer stay responsive while TUs are parsed."""
+    try:
+        if os.name == "nt":
+            k32 = _kernel32()
+            k32.SetPriorityClass(k32.GetCurrentProcess(), _BELOW_NORMAL_PRIORITY_CLASS)
+        else:
+            os.nice(10)
+    except (OSError, AttributeError):
+        pass  # best effort; parsing still works at normal priority
+
+
+def current_priority_is_low() -> bool:
+    if os.name == "nt":
+        k32 = _kernel32()
+        return k32.GetPriorityClass(k32.GetCurrentProcess()) == _BELOW_NORMAL_PRIORITY_CLASS
+    return os.nice(0) > 0
+
+
+def extract(build_dir: Path | str, opts: ExtractOptions, jobs: int | None = None,
+            cache_dir: Path | str | None = None,
+            low_priority: bool = True) -> tuple[Graph, ExtractReport]:
+    """Parse every project TU. ``jobs`` defaults to :func:`default_jobs`;
+    with ``low_priority`` the parse workers run below normal priority."""
+    compile_jobs = load_compile_commands(build_dir)
+    todo: list[CompileJob] = []
+    for j in compile_jobs:
+        r = os.path.relpath(j.file, str(opts.root)).replace("\\", "/")
+        inside = not r.startswith("../") and not os.path.isabs(r)
+        if inside and not any(p in opts.exclude for p in r.split("/")[:-1]) and opts.in_only(r):
+            todo.append(j)
+
+    report = ExtractReport()
+    results: list[dict] = []
+    pending: list[CompileJob] = []
+    cdir = Path(cache_dir) if cache_dir else None
+    if cdir:
+        cdir.mkdir(parents=True, exist_ok=True)
+    for j in todo:
+        hit = _cache_load(_cache_path(cdir, j, opts)) if cdir else None
+        if hit is not None:
+            results.append(hit)
+            report.cached += 1
+        else:
+            pending.append(j)
+
+    if jobs is None:
+        jobs = default_jobs()
+    if jobs > 1 and len(pending) > 1:
+        init = lower_priority if low_priority else None
+        with ProcessPoolExecutor(max_workers=min(jobs, len(pending)), initializer=init) as ex:
+            fresh = list(ex.map(_parse_job, [(j, opts) for j in pending]))
+    else:
+        fresh = [parse_tu(j, opts) for j in pending]
+    for j, res in zip(pending, fresh):
+        report.parsed += 1
+        if cdir and not res["failed"]:
+            _cache_path(cdir, j, opts).write_text(json.dumps(res), encoding="utf-8")
+        results.append(res)
+
+    graph = Graph()
+    for res in sorted(results, key=lambda r: r["file"]):
+        rel = os.path.relpath(res["file"], str(opts.root)).replace("\\", "/")
+        if res["failed"]:
+            report.failed.append(rel)
+        if res["errors"]:
+            report.errors[rel] = res["errors"]
+        if res["graph"]:
+            graph.merge(Graph.from_dict(res["graph"]))
+    return graph.finalize(), report
