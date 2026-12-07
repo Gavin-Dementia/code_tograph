@@ -241,10 +241,12 @@ def _report_priority(_):
 def test_workers_run_at_low_priority():
     from concurrent.futures import ProcessPoolExecutor
     import code_tograph.cpp_extract as ce
-    assert not ce.current_priority_is_low()  # the test process itself is untouched
+    # CI runners may already run tests below normal priority, so only check
+    # that the parent's priority is left as it was
+    before = ce.current_priority_is_low()
     with ProcessPoolExecutor(max_workers=1, initializer=ce.lower_priority) as ex:
         assert list(ex.map(_report_priority, [0])) == [True]
-    assert not ce.current_priority_is_low()
+    assert ce.current_priority_is_low() == before
 
 
 def test_split_windows_command():
