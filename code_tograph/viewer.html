@@ -98,6 +98,7 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
 #info a:hover { text-decoration: underline; }
 #info h3 { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 18px 0 6px; }
 #info ol, #info ul { margin: 0; padding-left: 24px; }
+#info ul:not(.syms) { list-style: none; padding-left: 8px; }
 #info li { margin: 1px 0; cursor: pointer; overflow-wrap: anywhere; }
 #info a { white-space: nowrap; }
 #info li:hover { color: var(--accent2); }
@@ -216,7 +217,8 @@ function kids(i, side) {
 
 // a box on a path to a change is opened by itself (unless closed by hand)
 function autoOpen(i, side, key, depth) {
-  return depth > 0 && depth < AUTO_DEPTH && !st.closed.has(key) && (side === "R" ? DOWN : UP).has(i) && budget > MAXK;
+  // not for modules: they are red themselves, and their tree is dense
+  return N[i][KIND] !== "module" && depth > 0 && depth < AUTO_DEPTH && !st.closed.has(key) && (side === "R" ? DOWN : UP).has(i) && budget > MAXK;
 }
 function build(i, side, key, path, depth) {
   const k = kids(i, side);
@@ -226,7 +228,14 @@ function build(i, side, key, path, depth) {
   else if (depth === 0 || st.open.has(key) || autoOpen(i, side, key, depth)) {
     n.open = n.can;
     let list = k.out;
-    if (!st.all.has(key) && list.length > MAXK) { n.more = list.length - MAXK; list = list.slice(0, MAXK); }
+    // opened only because a change lies further in: show just the branches
+    // that lead to it; the others fold into "+N more"
+    if (depth > 0 && !st.open.has(key) && !st.all.has(key)) {
+      const ways = side === "R" ? DOWN : UP;
+      list = list.filter(e => ways.has(e[0]) || CHG[e[0]] || MCHG[e[0]]);
+      n.more = k.out.length - list.length;
+    }
+    if (!st.all.has(key) && list.length > MAXK) { n.more += list.length - MAXK; list = list.slice(0, MAXK); }
     for (const e of list) {
       const t = e[0], ck = key + "/" + t;
       let c;
@@ -329,13 +338,17 @@ function fit() {
   if (!b.width) return;
   const pad = 60, top = 50;
   view.k = Math.min(1.2, (r.width - pad * 2) / b.width, (r.height - top - pad) / b.height);
-  if (view.k >= 0.55) {
+  if (view.k >= 0.8) {
     view.x = (r.width - b.width * view.k) / 2 - b.x * view.k;
     view.y = top + (r.height - top - b.height * view.k) / 2 - b.y * view.k;
   } else {
-    // too big to read when fitted: stay readable and centre on the selected function
-    view.k = 0.55;
-    view.x = r.width / 2; view.y = top + (r.height - top) / 2;
+    // too big to read when fitted: stay readable, use the width (callers on
+    // the left, callees on the right), centre vertically on the function
+    view.k = Math.max(0.8, Math.min(1, (r.width - pad * 2) / b.width));
+    const w = b.width * view.k;
+    view.x = w <= r.width - pad * 2 ? (r.width - w) / 2 - b.x * view.k
+      : Math.min(pad - b.x * view.k, r.width / 2);   // wider still: start from the callers' edge, keep the root on screen
+    view.y = top + (r.height - top) / 2;
   }
   applyView();
 }
@@ -400,9 +413,16 @@ $("svg").addEventListener("dblclick", e => { const nd = e.target.closest(".nd[da
 $("back").onclick = () => { if (st.depth > 0) history.back(); };
 $("fit").onclick = fit;
 $("mods").onclick = () => {
-  // the entry point's module, opened two more levels: the skeleton at a glance (~40 boxes)
-  focus(D.startModule ?? (D.modules || [])[0]);
-  $("exp").onclick(); $("exp").onclick();
+  // the entry point's module, one more level open
+  let m = D.startModule ?? (D.modules || [])[0];
+  // a thin start (src/ holding only main) says little: begin at the module it leads into
+  for (let k = 0; k < 3; k++) {
+    const out = (D.R[m] || []).filter(e => e[1] === "M");
+    if (out.length !== 1) break;
+    m = out[0][0];
+  }
+  focus(m);
+  $("exp").onclick();
 };
 $("mods").disabled = !(D.modules || []).length;
 $("exp").onclick = () => {

@@ -3,9 +3,10 @@
 Turns a C++ / GLSL codebase into an [Obsidian](https://obsidian.md) vault you
 can read as a map of the code, and that Claude Code can query:
 
-- **a skeleton by module**: functions grouped by folder (`src/vulkan/frame`
+- **which folder calls which**: functions grouped by folder (`src/vulkan/frame`
   and `include/vulkan/frame` are module `vulkan/frame`), one note per module
-  with what it depends on, what uses it and the functions other modules call,
+  with the modules it calls into and is called from (with call counts) and
+  the functions other modules call,
   plus an `overview/Modules.canvas` board of the dependencies; a folder with
   more than 60 functions in a few files is split by file name
   (`vulkan/VulkanContext`, `vulkan/RenderSettings`);
@@ -26,7 +27,8 @@ can read as a map of the code, and that Claude Code can query:
   order on the right and its callers on the left, click `+` to open a level,
   double-click to follow a call; **Modules** (or `M`) shows the same view
   for modules, with call counts, and a module's panel lists its functions;
-  changed functions are red, the paths to them open by themselves, and
+  changed functions are red, the paths to them open by themselves (only
+  the branches that lead to a change), and
   **Next change** (`N`) steps through them; **Changes: on/off** (`C`) turns
   the highlighting off (remembered until the next change record);
   **Colour key** shows a movable panel explaining the colours;
@@ -50,6 +52,51 @@ Calls are resolved by the compiler front end (libclang over your
 (`ctx->rt().buildBlas()`), overloads, templates, calls through Vulkan
 `PFN_vk*` pointers and same-named methods in different classes all land on
 the right function.
+
+## Screenshots
+
+The viewer (`code_tograph.html`) on a Vulkan renderer, after comparing with
+an earlier commit (`--changes-since`).
+
+**Opening page: where the changes are.** The paths from `main` to the
+changed functions open by themselves; changed boxes are red, other calls
+fold into "+N more". The Changed list (left) and **Next change** step
+through them; **Changes: on/off** turns the red off. The colour key
+(bottom right) can be dragged or hidden.
+
+![Viewer opening on the changes since a git ref](docs/images/viewer-changes.png)
+
+**One function's flow.** `FrameRenderer::drawFrame`: what it calls, numbered
+in call order (right), who calls it (left), and the same list with file and
+signature in the side panel. Red items are the changed callees.
+
+![Call flow of one function](docs/images/viewer-function.png)
+
+**Modules.** The **Modules** button: folders as boxes, callers left,
+callees right, `N×` = calls between them; the side panel lists what other
+modules call in this one, and everything it contains.
+
+![Module view](docs/images/viewer-modules.png)
+
+## code_tograph and graphify
+
+If you also use graphify (the skill or its connector), the two overlap on "questions about the code". The split
+code_tograph's skill follows:
+
+| Question | Use |
+|---|---|
+| who calls X, what X calls (in order), path A -> B, what a change to X affects | code_tograph |
+| which folder calls which and how often, a module's interface | code_tograph |
+| what changed since the last build / a branch, and what calls it | code_tograph |
+| which C++ loads a shader, which code implements a formula | code_tograph |
+| what the project or a subsystem does, its design, why it is built so | graphify |
+| docs, papers, non-C++ code, concepts | graphify |
+
+code_tograph answers *where* and *who* from the compiler and your local,
+unpushed code; graphify answers *what* and *why*. graphify's own skill says
+to prefer it whenever `graphify-out/` exists, so put the split in the
+project's `CLAUDE.md` (it overrides both skills); when Claude sets a
+project up with `/code-tograph init`, it offers to add a ready-made paragraph.
 
 ## Install (Claude Code plugin)
 

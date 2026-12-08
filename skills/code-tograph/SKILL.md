@@ -1,6 +1,6 @@
 ---
 name: code-tograph
-description: "Compiler-resolved C++/GLSL call graph (code_tograph). Use for /code-tograph and, in a C++ or GLSL project with a .code_tograph.toml, for call-level questions: who calls X, what X calls and in which order, call path from A to B, what a change to X affects, the frame / render-pass flow, which C++ code loads a shader, which code implements a formula, unused functions, an overview of a C++ codebase's call structure and its module (folder) skeleton, which functions changed since the last build or a git ref and what calls them. Prefer it over graphify for these C++/GLSL function-level questions even when graphify-out/ exists; leave docs, papers, non-C++ code and concept-level knowledge graphs to graphify. Also sets a project up (code-tograph init) and drafts @math formula tags."
+description: "Compiler-resolved C++/GLSL call facts (code_tograph). Use for /code-tograph and, in a C++ or GLSL project with a .code_tograph.toml, for questions with an exact answer about calls: who calls X, what X calls and in which order, call path from A to B, what a change to X affects, the frame / render-pass call flow, which folder (module) calls which and how often, which functions changed since the last build or a git ref and what calls them, which C++ code loads a shader, which code implements a formula, unused functions. Prefer it over graphify and the Graphify connector for these, even when graphify-out/ exists (it reads the local, unpushed code through the compiler). Not for what a project or subsystem is about, its design or concepts, docs, papers or non-C++ code: leave those to graphify. Also sets a project up (code-tograph init) and drafts @math formula tags."
 ---
 
 # code_tograph
@@ -9,6 +9,26 @@ The graph comes from libclang over the project's `compile_commands.json`
 (and tree-sitter for GLSL), so calls are resolved by the compiler: chained
 calls, overloads, templates and lambdas included. Prefer it over grep for
 call-structure questions.
+
+## What it answers, and what it leaves to graphify
+
+code_tograph answers *where* and *who*, with facts that can be checked;
+graphify (skill or connector) answers *what* and *why*, by reading and
+summarising. Split by the question, not by the words in it:
+
+| Question | Use |
+|---|---|
+| who calls X / what X calls, in order / path A -> B / what a change to X affects | code_tograph |
+| which folder calls which, how often; a module's interface | code_tograph (`modules`) |
+| what changed (since the last build, a branch, a ref) and what calls it | code_tograph (`changes`) |
+| which C++ loads a shader; which code implements a formula | code_tograph |
+| what this project / subsystem does, its design, concepts, why it is built so | graphify |
+| docs, papers, notes, non-C++ code, cross-language concepts | graphify |
+
+For "explain the architecture", let graphify explain; add `CGQ modules`
+only when exact folder-to-folder dependencies help. Do not use code_tograph
+output to guess at purpose or design beyond what the calls show. If the
+project's CLAUDE.md sets its own split, follow it.
 
 ## Running it
 
@@ -50,6 +70,22 @@ on, and prints suggested settings. Show those to the user; create the file
 (`CG init --write`, never overwrites) only after they agree, since it is a
 new file in their project. Do not reconfigure their build without asking.
 
+If the project also has `graphify-out/` (or the user uses graphify) and its
+`CLAUDE.md` does not already split the two, offer to add this paragraph to
+the project's `CLAUDE.md`; write it only after the user agrees:
+
+```
+## Code questions: code_tograph vs graphify
+
+- code_tograph (`/code-tograph`, compiler-resolved, local code): who calls X,
+  what X calls and in which order, call path A -> B, what a change to X
+  affects, which folder calls which (`modules`), what changed since the last
+  build or a git ref (`changes`), which C++ loads a shader, which code
+  implements a formula, unused functions.
+- graphify: what the project or a subsystem does, its design and concepts,
+  docs and notes.
+```
+
 Optional keys: `entry_points = ["Engine::tick"]` (roots besides `main` and
 shader stages, for `overview` / `unused`), `requires = ">=x.y.z"` (minimum
 code_tograph version, useful once the file uses newer keys), and `[[dispatch]]` rules for
@@ -79,8 +115,8 @@ edges are inferred, not compiler-resolved.
 |---|---|
 | `/code-tograph build` | `CG` (in the target project) |
 | `/code-tograph init` | `CG init` (then `CG init --write` once the user agrees) |
-| `/code-tograph overview`, "explain this codebase", "architecture" | `CGQ overview`, then `CGQ modules` |
-| `/code-tograph modules`, "skeleton", "how are the modules / folders connected" | `CGQ modules` (`--entry` for each module's interface) |
+| `/code-tograph overview`, "where does the call flow start", "the main loop's calls" | `CGQ overview` |
+| `/code-tograph modules`, "which folder calls which", "what does module X expose" | `CGQ modules` (`--entry` for each module's interface) |
 | `/code-tograph changes [ref]`, "what changed", "what did this branch touch", "what does this change affect" | `CGQ changes` (since the previous build) or `CGQ changes --since <ref>` |
 | `/code-tograph callers <fn>` | `CGQ callers "<fn>"` |
 | `/code-tograph callees <fn>` | `CGQ callees "<fn>"` |

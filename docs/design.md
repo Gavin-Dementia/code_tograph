@@ -183,6 +183,15 @@ boxes per view. Every focus is a browser history entry (`pushState`, URL hash
 hash while it is open) all navigate. Inferred `dispatches` edges are drawn in
 their own colour with a tooltip and a legend.
 
+Changes: `DOWN` / `UP` (computed once) are the boxes with a change somewhere
+to their right / left. Such a box opens by itself (up to 6 levels, not for
+modules) and then shows only the branches that lead to a change, the others
+folded into "+N more"; a closed one gets a red `+`. "Changes: on/off" empties
+the change sets, so nothing is red and nothing opens by itself; the choice is
+stored per change record (base + changed ids), so a new record is shown again.
+When a view is too big to fit readably the zoom stays at 0.8 or more, uses
+the width, and centres vertically on the function in focus.
+
 ## Principles
 
 - One call number everywhere: a caller's calls are numbered once (the
