@@ -100,6 +100,8 @@ def apply_config(args: argparse.Namespace) -> str | None:
             cfg = load_config(path)
         except (OSError, ValueError) as e:
             return str(e)
+        for w in cfg.warnings:
+            print(f"code_tograph: warning: {w}", file=sys.stderr)
         args.build_dir = args.build_dir or cfg.build_dir
         args.vault = args.vault or cfg.vault
         args.root = args.root or cfg.root
@@ -137,7 +139,11 @@ def serve(argv: list[str]) -> int:
         if cfg is None:
             print("code_tograph: give --vault or run inside a project with .code_tograph.toml", file=sys.stderr)
             return 2
-        vault = load_config(cfg).vault
+        try:
+            vault = load_config(cfg).vault
+        except (OSError, ValueError) as e:
+            print(f"code_tograph: {e}", file=sys.stderr)
+            return 2
     if not (vault / "code_tograph.html").is_file():
         print(f"code_tograph: {vault / 'code_tograph.html'} not found; run code-tograph first", file=sys.stderr)
         return 2
