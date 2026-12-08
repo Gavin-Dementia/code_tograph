@@ -113,7 +113,12 @@ unchanged callers of what changed.
 
 A module is a folder with a leading source root (`src`, `include`, ...)
 taken out, cut to `module_depth` levels (default 2), so a class's header and
-source land in one module. Dependencies count `calls`, `dispatches` and
+source land in one module. A module with more than 60 functions whose own
+folder holds at most 8 file names is split by file name (`vulkan` ->
+`vulkan/VulkanContext`, `vulkan/RenderSettings`); folders of many small
+files, like shaders, stay whole. The viewer gets modules as extra nodes:
+module -> module `M` (count), module -> member `n` and module -> function
+called from outside `e` (side panel only). Dependencies count `calls`, `dispatches` and
 `loads_shader` edges between modules; "called from other modules" counts the
 functions they reach (a module's interface). `overview/Modules.canvas` puts
 callers left of callees: a depth-first walk from the entry points' modules

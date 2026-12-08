@@ -6,7 +6,9 @@ can read as a map of the code, and that Claude Code can query:
 - **a skeleton by module**: functions grouped by folder (`src/vulkan/frame`
   and `include/vulkan/frame` are module `vulkan/frame`), one note per module
   with what it depends on, what uses it and the functions other modules call,
-  plus an `overview/Modules.canvas` board of the dependencies;
+  plus an `overview/Modules.canvas` board of the dependencies; a folder with
+  more than 60 functions in a few files is split by file name
+  (`vulkan/VulkanContext`, `vulkan/RenderSettings`);
 - **what changed**: every build compares itself with the previous one at
   function level (added / modified / removed, calls gained or lost);
   `changes.md` lists them by folder, changed notes are tagged `#changed`
@@ -22,7 +24,9 @@ can read as a map of the code, and that Claude Code can query:
 - **an interactive viewer**: `code_tograph.html` in the vault opens in any
   browser (offline, one file): pick a function and see its callees in call
   order on the right and its callers on the left, click `+` to open a level,
-  double-click to follow a call; the page only lays out what is on screen,
+  double-click to follow a call; **Modules** (or `M`) shows the same view
+  for modules, with call counts, and a module's panel lists its functions;
+  the page only lays out what is on screen,
   so an idle page uses no CPU;
 - **flowcharts in the notes**: every function note has a Mermaid flowchart of
   its calls in order (getters left out), class and shader notes have an

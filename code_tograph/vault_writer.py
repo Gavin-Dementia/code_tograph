@@ -19,7 +19,7 @@ from urllib.parse import quote
 from .analysis import entry_points, never_called
 from .changes import affected, by_folder, summary as change_summary
 from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label,
-                      depth_of, module_of, note_name as module_note)
+                      depth_of, module_for, note_name as module_note)
 from .diagrams import DiagramOptions, Diagrams
 from .html_view import FILENAME as VIEWER, html_for_vault
 from .model import Graph, Node, site_label
@@ -190,11 +190,11 @@ class _Renderer:
         rec = g.meta.get("changes") or {}
         self.change_base = rec.get("base", "")
         self.changed = {i["id"]: i for i in rec.get("items") or [] if i["status"] != "removed"}
-        self.module_changes = change_counts(rec, self.module_of, depth_of(g))
+        self.module_changes = change_counts(rec, self.module_of, self.modules, depth_of(g))
         self.removed_in = {}
         for i in rec.get("items") or []:
             if i["status"] == "removed":
-                key = module_of(i.get("file"), depth_of(g))
+                key = module_for(i.get("file"), self.modules, depth_of(g))
                 if key is not None:
                     self.removed_in.setdefault(key, []).append(i)
 

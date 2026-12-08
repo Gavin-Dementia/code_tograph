@@ -19,6 +19,8 @@ from .model import Graph
 SOURCE_ROOTS = {"src", "source", "sources", "include", "includes", "inc", "lib", "libs"}
 DEPTH = 2
 TOP = "(root)"  # files directly under the project root
+SPLIT = 60      # a module with more functions than this ...
+SPLIT_STEMS = 8  # ... and at most this many file names in its own folder is split by file name
 DEP_RELS = ("calls", "dispatches", "loads_shader")
 
 
@@ -54,9 +56,49 @@ def depth_of(g: Graph) -> int:
         return DEPTH
 
 
+def _folder_key(file: str) -> str:
+    """The module key a file would have with unlimited depth."""
+    return module_of(file, 10 ** 6) or ""
+
+
+def _splits(g: Graph, depth: int) -> dict[str, str]:
+    """{file: split module key} for big modules whose own folder holds a few
+    large files (e.g. ``vulkan`` -> ``vulkan/VulkanContext``,
+    ``vulkan/RenderSettings``; a class's .h and .cpp share the file name)."""
+    size: dict[str, int] = {}
+    own: dict[str, dict[str, set[str]]] = {}  # module -> file stem -> files directly in its folder
+    for n in g.nodes.values():
+        if n.kind not in ("function", "lambda") or not n.file or (n.kind == "function" and not n.defined):
+            continue
+        key = module_of(n.file, depth)
+        if key is None or key == TOP:
+            continue
+        size[key] = size.get(key, 0) + 1
+        if _folder_key(n.file) == key:
+            own.setdefault(key, {}).setdefault(PurePosixPath(n.file).stem.split(".")[0], set()).add(n.file)
+    out: dict[str, str] = {}
+    for key, stems in own.items():
+        if size[key] > SPLIT and 1 < len(stems) <= SPLIT_STEMS:
+            for stem, files in stems.items():
+                out.update({f: f"{key}/{stem}" for f in files})
+    return out
+
+
+def module_for(file: str | None, mods: dict[str, Module], depth: int = DEPTH) -> str | None:
+    """The module of a file, split modules included (for files no longer in the graph)."""
+    for k, m in mods.items():
+        if file in m.files:
+            return k
+    key = module_of(file, depth)
+    if key is not None and file and f"{key}/{PurePosixPath(file).stem.split('.')[0]}" in mods:
+        return f"{key}/{PurePosixPath(file).stem.split('.')[0]}"
+    return key
+
+
 def build_modules(g: Graph, depth: int | None = None) -> tuple[dict[str, Module], dict[str, str]]:
     """-> ({key: Module}, {node id: module key})."""
     depth = depth or depth_of(g)
+    split = _splits(g, depth)
     mods: dict[str, Module] = {}
     of: dict[str, str] = {}
     for n in g.nodes.values():
@@ -64,7 +106,7 @@ def build_modules(g: Graph, depth: int | None = None) -> tuple[dict[str, Module]
             continue
         if n.kind == "function" and not n.defined:
             continue
-        key = module_of(n.file, depth)
+        key = split.get(n.file) or module_of(n.file, depth)
         if key is None:
             continue
         m = mods.setdefault(key, Module(key))
@@ -83,12 +125,13 @@ def build_modules(g: Graph, depth: int | None = None) -> tuple[dict[str, Module]
     return dict(sorted(mods.items())), of
 
 
-def change_counts(rec: dict | None, of: dict[str, str], depth: int = DEPTH) -> dict[str, Counter]:
+def change_counts(rec: dict | None, of: dict[str, str], mods: dict[str, Module] | None = None,
+                  depth: int = DEPTH) -> dict[str, Counter]:
     """Changed functions per module, by status, from a change record
     (``Graph.meta["changes"]``); removed ones are placed by their old file."""
     out: dict[str, Counter] = {}
     for i in (rec or {}).get("items") or []:
-        key = of.get(i["id"]) if i["status"] != "removed" else module_of(i.get("file"), depth)
+        key = of.get(i["id"]) if i["status"] != "removed" else module_for(i.get("file"), mods or {}, depth)
         if key is not None:
             out.setdefault(key, Counter())[i["status"]] += 1
     return out

@@ -77,3 +77,23 @@ def test_formula_latex_reaches_the_viewer():
     assert latex.startswith("F = F_0")
     assert ["F_0", "F0", "reflectance"] in syms and ["\\theta", "", "angle"] in syms
     assert "mathHtml" in render_html(d)
+
+
+def test_modules_reach_the_viewer():
+    from tests.test_modules import _REC, _graph as mod_graph
+    g = mod_graph()
+    g.meta["changes"] = _REC
+    d = _data(g)
+    mods = {d["nodes"][i][0]: i for i in d["modules"]}
+    assert list(mods) == ["core", "vulkan/frame", "shaders", "vulkan/device"]
+    assert all(d["nodes"][i][1] == "module" for i in mods.values())
+    assert d["nodes"][mods["vulkan/device"]][5] == "modules/vulkan.device (module)"
+    frame, dev = mods["vulkan/frame"], mods["vulkan/device"]
+    assert [dev, "M", 2] in d["R"][frame] and [frame, "M", 2] in d["L"][dev]
+    entry = {d["nodes"][e[0]][0]: e[2] for e in d["R"][dev] if e[1] == "e"}
+    assert entry == {"Device::get": 2, "Device::create": 1}
+    assert any(e[1] == "n" for e in d["R"][dev])
+    get = next(i for i, n in enumerate(d["nodes"]) if n[0] == "Device::get")
+    assert [dev, "n"] in d["L"][get]
+    assert d["modChanges"][dev] == "2 changed (1 modified, 1 removed)"
+    assert d["startModule"] in (None, mods["core"])

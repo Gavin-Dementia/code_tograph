@@ -108,3 +108,22 @@ def test_changed_modules_in_vault_and_query(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert "vulkan/device  (2 fn)  [2 changed (1 modified, 1 removed)]" in out
     assert "core  (1 fn)\n" in out
+
+
+def test_big_module_split_by_file_name():
+    g = Graph(meta={"project_root": "D:/P"})
+    for k in range(50):
+        g.add_node(Node(f"a{k}", "function", f"a{k}", "include/big/Context.h", k + 1, k + 1, attrs={"qualified": f"Ctx::a{k}"}))
+    for k in range(5):
+        g.add_node(Node(f"c{k}", "function", f"c{k}", "src/big/Context.cpp", k + 1, k + 1, attrs={"qualified": f"Ctx::c{k}"}))
+    for k in range(12):
+        g.add_node(Node(f"s{k}", "function", f"s{k}", "include/big/Settings.h", k + 1, k + 1, attrs={"qualified": f"S::s{k}"}))
+    g.add_node(Node("d", "function", "d", "src/big/sub/Deep.cpp", 1, 1, attrs={"qualified": "d"}))
+    g.add_node(Node("small", "function", "small", "src/tiny/A.cpp", 1, 1, attrs={"qualified": "small"}))
+    g.add_node(Node("small2", "function", "small2", "src/tiny/B.cpp", 1, 1, attrs={"qualified": "small2"}))
+    g.add_edge(Edge("a0", "calls", "s0", [1]))
+    mods, of = build_modules(g.finalize())
+    assert set(mods) == {"big/Context", "big/Settings", "big/sub", "tiny"}
+    assert len(mods["big/Context"].functions) == 55 and mods["big/Context"].uses == {"big/Settings": 1}
+    rec = {"items": [{"id": "gone", "status": "removed", "name": "Ctx::z", "file": "src/big/Context.cpp"}]}
+    assert change_counts(rec, of, mods) == {"big/Context": {"removed": 1}}

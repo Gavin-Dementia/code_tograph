@@ -8,7 +8,7 @@
 :root {
   --bg: #1e1e1e; --bg2: #262626; --bg3: #303030; --border: #3a3a3a;
   --text: #dcddde; --muted: #999; --faint: #5c5c5c; --accent: #7f6df2; --accent2: #a593ff;
-  --fn: #7f6df2; --lambda: #d9a400; --ext: #8a8a8a; --shader: #3fb67a; --cls: #c678dd; --formula: #e5a84b; --chg: #ff5555;
+  --fn: #7f6df2; --lambda: #d9a400; --ext: #8a8a8a; --shader: #3fb67a; --cls: #c678dd; --formula: #e5a84b; --chg: #ff5555; --mod: #4aa3df;
 }
 body.light {
   --bg: #ffffff; --bg2: #f6f6f6; --bg3: #e9e9e9; --border: #dcdcdc;
@@ -42,6 +42,9 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
 .nd { cursor: pointer; }
 .nd rect.box { fill: var(--bg2); stroke-width: 1.5; }
 .nd.root rect.box { fill: var(--accent); stroke: var(--accent); }
+.nd.mod rect.box { stroke-width: 2.5; }
+.nd.root.mod rect.box { fill: var(--mod); stroke: var(--mod); }
+.nd text .cnt { fill: var(--muted); font-size: 11px; }
 .nd.root text { fill: #fff; }
 .nd.sel rect.box { stroke-width: 3; }
 .nd text { font-size: 13px; fill: var(--text); pointer-events: none; }
@@ -86,6 +89,7 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
   <div id="main">
     <div id="bar">
       <button id="back" title="Back (also the browser's back)">&larr;</button>
+      <button id="mods" title="Modules (folders) and their dependencies (M)">Modules</button>
       <button id="fit" title="Fit to view (F)">Fit</button>
       <button id="exp" title="Open one more level everywhere">Expand +1</button>
       <button id="col" title="Back to one level">Collapse</button>
@@ -108,12 +112,13 @@ const D = JSON.parse(document.getElementById("data").textContent);
 const N = D.nodes;            // [label, kind, file, line, signature, note path, trivial]
 const LABEL = 0, KIND = 1, FILE = 2, LINE = 3, SIG = 4, NOTE = 5, TRIV = 6;
 const COLOR = { function: "var(--fn)", lambda: "var(--lambda)", external: "var(--ext)",
-  shader: "var(--shader)", class: "var(--cls)", formula: "var(--formula)" };
+  shader: "var(--shader)", class: "var(--cls)", formula: "var(--formula)", module: "var(--mod)" };
 const SOLID = { c: 1, l: 1 };                  // calls and lambdas; other relations dashed
-const TREE_SKIP_L = { m: 1, f: 1 };            // "member of" / "in shader" are not callers
-const R_GROUPS = [["cl", "Calls (in order)"], ["d", "May run (via registry, inferred)"], ["s", "Loads shaders"], ["i", "Includes"], ["f", "Functions"],
+const TREE_SKIP_L = { m: 1, f: 1, n: 1 };      // "member of" / "in shader" / "in module" are not callers
+const TREE_SKIP_R = { n: 1, e: 1 };            // a module's members: side panel only
+const R_GROUPS = [["M", "Calls into modules"], ["e", "Called from other modules"], ["n", "Contains"], ["cl", "Calls (in order)"], ["d", "May run (via registry, inferred)"], ["s", "Loads shaders"], ["i", "Includes"], ["f", "Functions"],
   ["m", "Methods"], ["x", "Implements"], ["u", "Uses formula"]];
-const L_GROUPS = [["c", "Called by"], ["d", "Run by (via registry, inferred)"], ["l", "Defined in"], ["s", "Loaded by"], ["i", "Included by"],
+const L_GROUPS = [["M", "Called from modules"], ["n", "Module"], ["c", "Called by"], ["d", "Run by (via registry, inferred)"], ["l", "Defined in"], ["s", "Loaded by"], ["i", "Included by"],
   ["m", "Class"], ["f", "Shader"], ["x", "Implemented by"], ["u", "Used by"]];
 const INFERRED_TIP = "may run here via a registry (inferred from a [[dispatch]] rule, not resolved by the compiler)";
 const MAXK = 30, ROW = 38, H = 28, GAP = 64;
@@ -132,7 +137,7 @@ const mctx = document.createElement("canvas").getContext("2d");
 mctx.font = '13px -apple-system, "Segoe UI", Inter, "Microsoft JhengHei", sans-serif';
 const wcache = new Map();
 function textW(s) { let w = wcache.get(s); if (w === undefined) { w = Math.ceil(mctx.measureText(s).width); wcache.set(s, w); } return w; }
-function caption(n) { return (n.num ? n.num + ". " : "") + N[n.i][LABEL]; }
+function caption(n) { return (n.num ? n.num + ". " : "") + N[n.i][LABEL] + (n.cnt ? "  " + n.cnt + "×" : ""); }
 function boxW(n) { return textW(caption(n)) + 24; }
 
 // ---- tree ----
@@ -142,6 +147,7 @@ function kids(i, side) {
   for (const e of list) {
     const t = e[0];
     if (side === "L" && TREE_SKIP_L[e[1]]) continue;
+    if (side === "R" && TREE_SKIP_R[e[1]]) continue;
     if (side === "R" && e[1] === "c" && !st.triv && N[t][TRIV]) { hidden++; continue; }
     if (!st.ext && N[t][KIND] === "external") { hidden++; continue; }
     out.push(e);
@@ -163,7 +169,8 @@ function build(i, side, key, path, depth) {
       let c;
       if (path.includes(t)) c = { i: t, side, key: ck, depth: depth + 1, kids: [], more: 0, hidden: 0, can: false, cycle: true };
       else c = build(t, side, ck, path.concat(t), depth + 1);
-      c.rel = e[1]; c.num = side === "R" && e.length > 2 ? e[2] : null;
+      c.rel = e[1]; c.num = side === "R" && e.length > 2 && e[1] !== "M" ? e[2] : null;
+      if (e[1] === "M") c.cnt = e[2];
       n.kids.push(c);
     }
   }
@@ -213,7 +220,7 @@ function draw() {
       const tgOff = n.depth > 0 ? 12 * dir : 0;
       const d = edgePath(x1 + tgOff, n.y, x2, c.y);
       if (c.rel === "d") { inferred = true; edges.push(`<path class="ed inf" d="${d}"><title>${INFERRED_TIP}</title></path>`); }
-      else edges.push(`<path class="ed${SOLID[c.rel] ? "" : " dash"}" d="${d}"/>`);
+      else edges.push(`<path class="ed${SOLID[c.rel] || c.rel === "M" ? "" : " dash"}" d="${d}"/>`);
       walk(c, dir);
     }
     if (n.more) {
@@ -235,13 +242,13 @@ function draw() {
 }
 function nodeSvg(n, dir) {
   const k = N[n.i][KIND], root = n.depth === 0;
-  const cls = "nd" + (root ? " root" : "") + (n.i === st.sel && !root ? " sel" : "") + (n.cycle ? " cycle" : "");
+  const cls = "nd" + (root ? " root" : "") + (k === "module" ? " mod" : "") + (n.i === st.sel && !root ? " sel" : "") + (n.cycle ? " cycle" : "");
   const num = n.num ? `<tspan class="num">${n.num}. </tspan>` : "";
-  const chg = CHG[n.i];
-  const tip = esc(N[n.i][LABEL]) + (chg ? ` — ${chg === "a" ? "added" : "modified"} since ${esc(D.changeBase || "")}` : "") + (k === "formula" && MATH[n.i] ? "\n" + esc(MATH[n.i][0]) : "") + (n.rel === "d" ? ` — ${INFERRED_TIP}` : "") + (n.open && n.hidden ? ` \u2014 ${n.hidden} hidden call${n.hidden > 1 ? "s" : ""} (getters / external)` : "");
+  const chg = CHG[n.i] || MCHG[n.i];
+  const tip = esc(N[n.i][LABEL]) + (n.cnt ? ` — ${n.cnt} call${n.cnt > 1 ? "s" : ""} ${dir > 0 ? "into it" : "from it"}` : "") + (chg ? ` — ${chg === "a" ? "added" : chg === "m" ? "modified" : esc(chg)} since ${esc(D.changeBase || "")}` : "") + (k === "formula" && MATH[n.i] ? "\n" + esc(MATH[n.i][0]) : "") + (n.rel === "d" ? ` — ${INFERRED_TIP}` : "") + (n.open && n.hidden ? ` \u2014 ${n.hidden} hidden call${n.hidden > 1 ? "s" : ""} (getters / external)` : "");
   let s = `<g class="${cls}" data-key="${n.key}" data-i="${n.i}"><title>${tip}</title>` +
     `<rect class="box" x="${n.x}" y="${n.y - H / 2}" width="${n.w}" height="${H}" rx="6" style="stroke:${COLOR[k] || "var(--faint)"}"/>` +
-    `<text x="${n.x + 12}" y="${n.y + 4.5}">${num}${esc(N[n.i][LABEL])}${n.cycle ? " ↻" : ""}</text>` +
+    `<text x="${n.x + 12}" y="${n.y + 4.5}">${num}${esc(N[n.i][LABEL])}${n.cycle ? " ↻" : ""}${n.cnt ? `<tspan class="cnt">  ${n.cnt}×</tspan>` : ""}</text>` +
     (chg ? `<circle class="chg" cx="${n.x + n.w - 2}" cy="${n.y - H / 2 + 2}" r="5"/>` : "");
   if (!root && n.can) {
     const cx = dir > 0 ? n.x + n.w + 12 : n.x - 12;
@@ -324,6 +331,12 @@ $("svg").addEventListener("click", e => {
 $("svg").addEventListener("dblclick", e => { const nd = e.target.closest(".nd[data-i]"); if (nd) focus(+nd.dataset.i); });
 $("back").onclick = () => { if (st.depth > 0) history.back(); };
 $("fit").onclick = fit;
+$("mods").onclick = () => {
+  // the entry point's module, opened two more levels: the skeleton at a glance (~40 boxes)
+  focus(D.startModule ?? (D.modules || [])[0]);
+  $("exp").onclick(); $("exp").onclick();
+};
+$("mods").disabled = !(D.modules || []).length;
 $("exp").onclick = () => {
   for (const t of trees) (function op(n) { if (n.depth > 0 && n.can && !n.open) st.open.add(n.key); n.kids.forEach(op); })(t);
   draw(); fit();
@@ -339,11 +352,13 @@ $("theme").onclick = () => {
 document.addEventListener("keydown", e => {
   if (e.target === $("q")) return;
   if (e.key === "f" || e.key === "F") fit();
+  if ((e.key === "m" || e.key === "M") && !$("mods").disabled) $("mods").onclick();
   if (e.key === "/") { e.preventDefault(); $("q").focus(); }
 });
 
 // ---- side panels ----
 const CHG = D.changes || {};   // node index -> "a" (added) | "m" (modified) since D.changeBase
+const MCHG = D.modChanges || {};   // module index -> "3 modified", "2 changed (1 added, 1 removed)"
 const MATH = D.math || {};   // formula index -> [LaTeX source, [[symbol, code name, meaning]]]
 function mathHtml(j) {
   const m = MATH[j];
@@ -355,6 +370,7 @@ function info(i) {
   const n = N[i], parts = [];
   parts.push(`<h2>${esc(n[LABEL])}</h2><span class="kind">${esc(n[KIND])}</span>`);
   if (CHG[i]) parts.push(`<div style="margin-top:6px;color:var(--chg)">● ${CHG[i] === "a" ? "Added" : "Modified"} since ${esc(D.changeBase || "")}</div>`);
+  if (MCHG[i]) parts.push(`<div style="margin-top:6px;color:var(--chg)">● ${esc(MCHG[i])} since ${esc(D.changeBase || "")}</div>`);
   if (n[SIG]) parts.push(`<div style="margin-top:8px"><code>${esc(n[SIG])}</code></div>`);
   const links = [];
   if (n[FILE]) {
@@ -374,8 +390,8 @@ function info(i) {
       const tag = numbered && rels === "cl" ? "ol" : "ul";
       parts.push(`<h3>${title} (${items.length})</h3><${tag}>` + items.map(e =>
         `<li data-go="${e[0]}" class="${N[e[0]][TRIV] ? "triv" : ""}"${tag === "ol" && e[2] ? ` value="${e[2]}"` : ""}>` +
-        `<span class="dot" style="background:${COLOR[N[e[0]][KIND]]}"></span>${esc(N[e[0]][LABEL])}` +
-        `${e[1] === "l" ? " <span class=\"kind\">lambda</span>" : ""}</li>`).join("") + `</${tag}>`);
+        `<span class="dot" style="background:${COLOR[N[e[0]][KIND]]}"></span>${CHG[e[0]] || MCHG[e[0]] ? '<span class="chg" style="color:var(--chg)">● </span>' : ""}${esc(N[e[0]][LABEL])}` +
+        `${e[1] === "l" ? " <span class=\"kind\">lambda</span>" : ""}${(e[1] === "M" || e[1] === "e") && e[2] ? ` <span class="why">${e[2]}×</span>` : ""}</li>`).join("") + `</${tag}>`);
     }
   };
   groups(D.R, R_GROUPS, true);
@@ -386,7 +402,8 @@ function info(i) {
 $("info").addEventListener("click", e => { const li = e.target.closest("[data-go]"); if (li) focus(+li.dataset.go); });
 
 function itemHtml(i, why) {
-  const tag = why === undefined ? "" : why === "a" || why === "m" ? `<span class="why">${why === "a" ? "added" : "modified"}</span>`
+  const tag = why === undefined ? (MCHG[i] ? `<span class="why" style="color:var(--chg)">${esc(MCHG[i])}</span>` : "")
+    : why === "a" || why === "m" ? `<span class="why">${why === "a" ? "added" : "modified"}</span>`
     : `<span class="why">${why ? "implicit" : "unused?"}</span>`;
   if (why === "a" || why === "m") why = undefined;
   const title = esc(N[i][LABEL]) + (why ? " \u2014 " + esc(why) : why === "" ? " \u2014 nothing in the parsed code calls it" : "");
@@ -402,6 +419,7 @@ function list() {
       out.push(`<div class="grp" title="Since ${esc(D.changeBase || "")}">Changed (${chg.length}${(D.removed || []).length ? `, ${D.removed.length} removed` : ""})</div>` +
         chg.sort((a, b) => (N[a][FILE] + N[a][LABEL]).localeCompare(N[b][FILE] + N[b][LABEL])).map(i => itemHtml(i, CHG[i])).join("") +
         (D.removed || []).map(([l, f]) => `<div class="item" title="removed (was in ${esc(f)})" style="text-decoration:line-through;opacity:.6">${esc(l)}</div>`).join(""));
+    sec("Modules", D.modules || []);
     sec("Entry points", D.entries);
     sec("Classes", D.classes);
     sec("Shaders", D.shaders);

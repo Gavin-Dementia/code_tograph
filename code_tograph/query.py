@@ -386,7 +386,7 @@ def cmd_impact(g: Graph, args, out) -> int:
 def cmd_modules(g: Graph, args, out) -> int:
     """The skeleton: modules (folders) with their size and dependencies."""
     mods, of = build_modules(g, args.depth)
-    chg = change_counts(g.meta.get("changes"), of, args.depth or depth_of(g))
+    chg = change_counts(g.meta.get("changes"), of, mods, args.depth or depth_of(g))
     names = Names(g)
     print(f"{len(mods)} modules (folders, {args.depth or g.meta.get('module_depth') or 2} levels after src/ "
           "or include/); -> calls into, <- called from", file=out)

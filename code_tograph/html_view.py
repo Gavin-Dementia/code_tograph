@@ -14,6 +14,7 @@ from pathlib import Path
 from .analysis import entry_points, never_called
 from .diagrams import Diagrams
 from .model import Graph, Node
+from .modules import build_modules, change_counts, changed_label, depth_of, layers, note_name
 from .names import Names
 
 PLACEHOLDER = "__CODE_TOGRAPH_DATA__"
@@ -97,6 +98,30 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
     changes = {ix[i["id"]]: "a" if i["status"] == "added" else "m"
                for i in rec.get("items") or [] if i["status"] != "removed" and i["id"] in ix}
     removed = [[i["name"], i.get("file") or ""] for i in rec.get("items") or [] if i["status"] == "removed"]
+    # modules (folders) as extra nodes after the graph's: module -> module
+    # "M" [count], module -> member "n", module -> function called from
+    # other modules "e" [count]; member -> its module "n" (side panel only)
+    mods, of = build_modules(g)
+    mod_ix: dict[str, int] = {}
+    if len(mods) > 1:
+        for key in mods:
+            mod_ix[key] = len(nodes)
+            nodes.append([key, "module", "", 0, "", f"modules/{note_name(key)}", 0])
+            R.append([])
+            L.append([])
+        for key, m in mods.items():
+            i = mod_ix[key]
+            R[i] = [[mod_ix[k], "M", c] for k, c in sorted(m.uses.items(), key=lambda kv: (-kv[1], kv[0]))]
+            R[i] += [[ix[x], "e", c] for x, c in sorted(m.entry.items(), key=lambda kv: (-kv[1], labels[ix[kv[0]]].lower()))]
+            members = [x for x in m.functions + m.classes + m.shaders if g.nodes[x].kind != "lambda"]
+            R[i] += [[ix[x], "n"] for x in sorted(members, key=lambda x: (labels[ix[x]].lower(), x))]
+            L[i] = [[mod_ix[k], "M", c] for k, c in sorted(m.used_by.items(), key=lambda kv: (-kv[1], kv[0]))]
+        for nid, key in of.items():
+            if g.nodes[nid].kind != "lambda":
+                L[ix[nid]].append([mod_ix[key], "n"])
+    starts = [of[x] for x in entry_points(g) if x in of]
+    order = [k for col in layers(mods, starts) for k in col] if mod_ix else []
+    mod_chg = {mod_ix[k]: changed_label(c) for k, c in change_counts(rec, of, mods, depth_of(g)).items() if k in mod_ix}
     return {
         "root": str(g.meta.get("project_root", "")).replace("\\", "/").rstrip("/"),
         "commit": g.meta.get("source_commit") or "",
@@ -106,6 +131,8 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
         "start": ix.get(start) if start else None,
         "math": math,
         "changes": changes, "removed": removed, "changeBase": rec.get("base", ""),
+        "modules": [mod_ix[k] for k in order], "modChanges": mod_chg,
+        "startModule": mod_ix.get(of.get(start)) if start else None,
     }
 
 
