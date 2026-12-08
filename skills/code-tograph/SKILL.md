@@ -1,6 +1,6 @@
 ---
 name: code-tograph
-description: "Compiler-resolved C++/GLSL call graph (code_tograph). Use for /code-tograph and, in a C++ or GLSL project with a .code_tograph.toml, for call-level questions: who calls X, what X calls and in which order, call path from A to B, what a change to X affects, the frame / render-pass flow, which C++ code loads a shader, which code implements a formula, unused functions, an overview of a C++ codebase's call structure. Prefer it over graphify for these C++/GLSL function-level questions even when graphify-out/ exists; leave docs, papers, non-C++ code and concept-level knowledge graphs to graphify. Also sets a project up (code-tograph init) and drafts @math formula tags."
+description: "Compiler-resolved C++/GLSL call graph (code_tograph). Use for /code-tograph and, in a C++ or GLSL project with a .code_tograph.toml, for call-level questions: who calls X, what X calls and in which order, call path from A to B, what a change to X affects, the frame / render-pass flow, which C++ code loads a shader, which code implements a formula, unused functions, an overview of a C++ codebase's call structure and its module (folder) skeleton, which functions changed since the last build or a git ref and what calls them. Prefer it over graphify for these C++/GLSL function-level questions even when graphify-out/ exists; leave docs, papers, non-C++ code and concept-level knowledge graphs to graphify. Also sets a project up (code-tograph init) and drafts @math formula tags."
 ---
 
 # code_tograph
@@ -79,7 +79,9 @@ edges are inferred, not compiler-resolved.
 |---|---|
 | `/code-tograph build` | `CG` (in the target project) |
 | `/code-tograph init` | `CG init` (then `CG init --write` once the user agrees) |
-| `/code-tograph overview`, "explain this codebase", "architecture" | `CGQ overview` |
+| `/code-tograph overview`, "explain this codebase", "architecture" | `CGQ overview`, then `CGQ modules` |
+| `/code-tograph modules`, "skeleton", "how are the modules / folders connected" | `CGQ modules` (`--entry` for each module's interface) |
+| `/code-tograph changes [ref]`, "what changed", "what did this branch touch", "what does this change affect" | `CGQ changes` (since the previous build) or `CGQ changes --since <ref>` |
 | `/code-tograph callers <fn>` | `CGQ callers "<fn>"` |
 | `/code-tograph callees <fn>` | `CGQ callees "<fn>"` |
 | `/code-tograph path <a> <b>` | `CGQ path "<a>" "<b>"` |
@@ -117,6 +119,11 @@ need not increase; long site lists are shortened to `L1, L2, … (+N)`
 `~` lines are inferred registry dispatch. In `path` output a hop marked
 `defines lambda` is where the lambda is created / registered, not where it
 runs; use the "runs through" chains that follow it to say how it executes.
+`changes` without `--since` compares with the previous build, which may be
+older or newer than the user's last commit; for "what did this branch / my
+edits change" use `--since <ref>` (e.g. `main`, `HEAD`). It lists functions,
+not lines: read the diff for the details, and use the "calling a changed
+function" list (or `impact`) to say what to re-check.
 `unused` lists candidates only:
 check function pointers, virtual overrides and other build targets before
 calling anything dead. Mention the known limits when they matter: calls through `std::function` / function pointers

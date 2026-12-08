@@ -91,6 +91,35 @@ dispatcher, or only from the dispatchers whose tag appears in its
 `registered_with` (`untagged` covers registrations relying on a default).
 Rules naming nothing in the graph are warnings, not errors.
 
+## Change tracking (`changes.py`)
+
+Every function and lambda gets `body_hash` (its source lines, trailing
+whitespace ignored, so moving it changes nothing). A build compares the new
+graph with the previous `graph.json`: added, removed, modified (body or
+callees changed, with the callees gained / lost). Lambda ids hold a line
+number, so lambdas are matched by parent, label (line numbers taken out) and
+rank instead; otherwise one inserted line would turn every lambda below it
+into "removed + added". The record goes to `graph.meta["changes"]`; a build
+with no change keeps the previous record, so highlights last until the code
+changes again. `changes_since = "<ref>"` (or `--since` on the query) maps
+`git diff -U0 <ref>` hunks onto function line ranges instead: inserted lines
+covering a whole function make it "added", other overlaps "modified", and a
+removed line that starts a definition whose name the graph no longer has is
+"removed". Shown as `changes.md` (by folder, linked), a `#changed` tag and a
+callout on the notes, a badge in the viewer, and the `changes` query with the
+unchanged callers of what changed.
+
+## Modules (`modules.py`)
+
+A module is a folder with a leading source root (`src`, `include`, ...)
+taken out, cut to `module_depth` levels (default 2), so a class's header and
+source land in one module. Dependencies count `calls`, `dispatches` and
+`loads_shader` edges between modules; "called from other modules" counts the
+functions they reach (a module's interface). `overview/Modules.canvas` puts
+callers left of callees: a depth-first walk from the entry points' modules
+drops the edges that close a cycle, then each module goes one column right of
+its rightmost caller.
+
 ## Formulas (`math_tags.py`)
 
 `@math[slug] Title:` starts a definition; indented comment lines after it are

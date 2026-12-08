@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from .analysis import entry_points, never_called
+from .changes import affected, by_folder, summary as change_summary
+from .modules import build_modules, canvas as modules_canvas, note_name as module_note
 from .diagrams import DiagramOptions, Diagrams
 from .html_view import FILENAME as VIEWER, html_for_vault
 from .model import Graph, Node, site_label
@@ -29,7 +31,7 @@ ORPHANED = "code_tograph: orphaned"
 MAX_NAME = 80  # per path segment; Windows paths stop at 260 characters
 
 # managed top-level dirs: empty dirs left behind here are removed
-MANAGED_DIRS = ("code", "formulas")
+MANAGED_DIRS = ("code", "formulas", "modules")
 
 
 @dataclass
@@ -183,6 +185,25 @@ class _Renderer:
         self.paths = paths
         self.diagrams = diagrams
         self.root = str(g.meta.get("project_root", "")).replace("\\", "/").rstrip("/")
+        self.modules, self.module_of = build_modules(g)
+        rec = g.meta.get("changes") or {}
+        self.change_base = rec.get("base", "")
+        self.changed = {i["id"]: i for i in rec.get("items") or [] if i["status"] != "removed"}
+
+    def change_callout(self, nid: str) -> str:
+        i = self.changed.get(nid)
+        if i is None:
+            return ""
+        what = "Added" if i["status"] == "added" else "Modified"
+        lines = [f"\n> [!warning] {what} since {self.change_base}"]
+        if i.get("calls_added"):
+            lines.append("> now also calls: " + ", ".join(f"`{x}`" for x in i["calls_added"]))
+        if i.get("calls_removed"):
+            lines.append("> no longer calls: " + ", ".join(f"`{x}`" for x in i["calls_removed"]))
+        return "\n".join(lines) + "\n> See [[changes]].\n"
+
+    def change_tags(self, nid: str) -> list[str]:
+        return ["changed"] if nid in self.changed else []
 
     def link(self, nid: str) -> str:
         p = self.paths.get(nid)
@@ -202,7 +223,40 @@ class _Renderer:
             return ""
         url = f"vscode://file/{quote(self.root + '/' + n.file, safe='/:')}:{n.line or 1}"
         span = f"L{n.line}" + (f"-{n.end_line}" if n.end_line and n.end_line != n.line else "")
-        return f"[open in VS Code]({url}) · `{n.file}` {span}"
+        mod = self.module_of.get(n.id)
+        where = f" · module {self.module_link(mod)}" if mod else ""
+        return f"[open in VS Code]({url}) · `{n.file}` {span}{where}"
+
+    @staticmethod
+    def module_link(key: str) -> str:
+        return f"[[{module_note(key)}|{key}]]"
+
+    def render_module(self, key: str) -> str:
+        """A module (folder) note: size, dependencies both ways, the
+        functions other modules call (its interface), classes, files."""
+        m = self.modules[key]
+        fm = _frontmatter([("id", f"module:{key}"), ("kind", "module"), ("tags", ["module"])])
+        parts = [f"{len(m.functions)} functions"] + ([f"{len(m.classes)} class{'es' if len(m.classes) != 1 else ''}"] if m.classes else []) + (
+            [f"{len(m.shaders)} shader{'s' if len(m.shaders) != 1 else ''}"] if m.shaders else []) + [f"{len(m.files)} file{'s' if len(m.files) != 1 else ''}"]
+        body = f"# {key}\n\n{', '.join(parts)}.\n"
+        changed = [x for x in m.functions if x in self.changed]
+        if changed:
+            body += f"\n> [!warning] {len(changed)} changed since {self.change_base} - see [[changes]].\n"
+        body += self.section("Depends on (calls into)", [
+            f"- {self.module_link(k)} - {n} call{'s' if n != 1 else ''}"
+            for k, n in sorted(m.uses.items(), key=lambda kv: (-kv[1], kv[0]))])
+        body += self.section("Used by", [
+            f"- {self.module_link(k)} - {n} call{'s' if n != 1 else ''}"
+            for k, n in sorted(m.used_by.items(), key=lambda kv: (-kv[1], kv[0]))])
+        entry = sorted(m.entry.items(), key=lambda kv: (-kv[1], self.paths.get(kv[0], kv[0])))
+        body += self.section("Called from other modules", [
+            f"- {self.link(x)} - {n}" for x, n in entry[:40]] + (
+            [f"- ... {len(entry) - 40} more"] if len(entry) > 40 else []))
+        body += self.section("Changed", [f"- {self.link(x)} ({self.changed[x]['status']})" for x in changed])
+        body += self.section("Classes", sorted(f"- {self.link(c)}" for c in m.classes))
+        body += self.section("Shaders", sorted(f"- {self.link(s)}" for s in m.shaders))
+        body += self.section("Files", [f"- `{f}`" for f in sorted(m.files)])
+        return fm + body
 
     def ordered_out(self, nid: str) -> list[str]:
         edges = self.g.out_edges(nid, ["calls", "defines_lambda"])
@@ -289,11 +343,12 @@ class _Renderer:
         tags += [shader.name] if shader else []
         if not n.defined:
             tags.append("declaration")
+        tags += self.change_tags(n.id)
         fm = _frontmatter([
             ("id", n.id), ("kind", "function"), ("lang", lang), ("file", n.file), ("line", n.line),
             ("signature", a.get("signature")), ("tags", tags),
         ])
-        body = f"# {self.display(n)}\n"
+        body = f"# {self.display(n)}\n" + self.change_callout(n.id)
         if a.get("signature"):
             body += f"\n`{a['signature']}`\n"
         loc = self.location(n)
@@ -317,9 +372,10 @@ class _Renderer:
         parent = n.attrs.get("parent", "")
         fm = _frontmatter([
             ("id", n.id), ("kind", "lambda"), ("lang", n.attrs.get("lang", "cpp")), ("file", n.file),
-            ("line", n.line), ("tags", [n.attrs.get("lang", "cpp"), "lambda"]),
+            ("line", n.line), ("tags", [n.attrs.get("lang", "cpp"), "lambda"] + self.change_tags(n.id)),
         ])
-        body = f"# {self.display(n)}\n\nDefined in {self.link(parent)} - L{n.line}\n"
+        body = (f"# {self.display(n)}\n" + self.change_callout(n.id)
+                + f"\nDefined in {self.link(parent)} - L{n.line}\n")
         loc = self.location(n)
         if loc:
             body += f"\n{loc}\n"
@@ -386,6 +442,40 @@ class _Renderer:
         fm = _frontmatter([("id", n.id), ("kind", n.kind), ("file", n.file), ("line", n.line)])
         return fm + f"# {self.display(n)}\n"
 
+    def render_changes(self) -> str:
+        """changes.md: what changed, by folder and file, linked to the notes."""
+        rec = self.g.meta.get("changes") or {}
+        items = rec.get("items") or []
+        fm = _frontmatter([("id", "changes"), ("kind", "changes"), ("tags", ["changes"])])
+        body = "# Changes\n\n"
+        if not rec:
+            return fm + body + "No change record yet: the next build that replaces this graph makes one.\n"
+        body += f"{change_summary(rec)}.\n"
+        if rec.get("note"):
+            body += f"\n> {rec['note']}\n"
+        body += ("\nChanged notes are tagged `#changed` (coloured in Graph view) and start with an "
+                 "*Added* / *Modified* callout; the viewer marks their boxes.\n")
+        mark = {"added": "added", "modified": "modified", "removed": "removed"}
+        for folder, files in by_folder(items).items():
+            n = sum(len(v) for v in files.values())
+            body += f"\n## {folder}/ ({n})\n"
+            for file, its in files.items():
+                body += f"\n### {PurePosixPath(file).name}\n"
+                for i in its:
+                    who = self.link(i["id"]) if i["status"] != "removed" and i["id"] in self.g.nodes \
+                        else f"`{i['name']}`"
+                    calls = []
+                    if i.get("calls_added"):
+                        calls.append("calls +" + ", +".join(f"`{x}`" for x in i["calls_added"]))
+                    if i.get("calls_removed"):
+                        calls.append("calls -" + ", -".join(f"`{x}`" for x in i["calls_removed"]))
+                    body += f"- **{mark[i['status']]}** {who}" + (f" L{i['line']}" if i.get('line') else "") + (
+                        f" ({'; '.join(calls)})" if calls else "") + "\n"
+        aff = affected(self.g, items)
+        body += self.section("Unchanged, but calling a changed function",
+                             [f"- {self.link(x)}" for x in aff[:200]])
+        return fm + body
+
     def render_index(self) -> str:
         g = self.g
         # no timestamp here: index.md only changes when the graph does
@@ -393,6 +483,14 @@ class _Renderer:
         stats = g.stats()
         body = "# Code graph\n\n"
         body += f"Project: `{g.meta.get('project_root', '?')}` at commit `{g.meta.get('source_commit', '?')}`.\n"
+        rec = g.meta.get("changes")
+        if rec:
+            body += f"\nChanges: {change_summary(rec)} - see [[changes]].\n"
+        if self.modules:
+            body += self.section("Modules (folders)", [
+                f"- {self.module_link(k)} - {len(m.functions)} functions"
+                for k, m in self.modules.items()] + (
+                ["", "Dependencies between them: `overview/Modules.canvas`."] if self.diagrams is not None else []))
         if self.diagrams is not None:
             body += (f"\nInteractive call-flow viewer: [{VIEWER}]({VIEWER}) "
                      "(opens in your browser; works offline).\n")
@@ -522,6 +620,29 @@ def _write_canvases(vault: Path, boards: dict[str, str], report: WriteReport) ->
     _write_if_changed(state_path, json.dumps(state, indent=1, sort_keys=True) + "\n")
 
 
+# changed notes first: Obsidian uses the first colour group that matches
+CHANGED_GROUP = {"query": "tag:#changed", "color": {"a": 1, "rgb": 16733525}}
+
+
+def _obsidian_graph_settings(path: Path) -> None:
+    """Write Obsidian's Graph view settings once; afterwards only add the
+    #changed colour group if missing (the user may have edited the rest)."""
+    if not path.exists():
+        cfg = dict(OBSIDIAN_GRAPH)
+        cfg["colorGroups"] = [CHANGED_GROUP] + OBSIDIAN_GRAPH["colorGroups"]
+        _write_if_changed(path, json.dumps(cfg, indent=2))
+        return
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    groups = cfg.get("colorGroups")
+    if isinstance(groups, list) and not any(isinstance(x, dict) and x.get("query") == CHANGED_GROUP["query"]
+                                            for x in groups):
+        cfg["colorGroups"] = [CHANGED_GROUP] + groups
+        _write_if_changed(path, json.dumps(cfg, indent=2))
+
+
 def write_vault(g: Graph, vault: Path | str, diagrams: DiagramOptions | None = None) -> WriteReport:
     vault = Path(vault)
     vault.mkdir(parents=True, exist_ok=True)
@@ -548,6 +669,10 @@ def write_vault(g: Graph, vault: Path | str, diagrams: DiagramOptions | None = N
     r = _Renderer(g, paths, diag)
     new: dict[str, tuple[str, str]] = {f"{p}.md": (nid, r.render(nid)) for nid, p in paths.items()}
     new["index.md"] = ("index", r.render_index())
+    if g.meta.get("changes"):
+        new["changes.md"] = ("changes", r.render_changes())
+    for key in r.modules:
+        new[f"modules/{module_note(key)}.md"] = (f"module:{key}", r.render_module(key))
 
     for rel, (nid, text) in new.items():
         user = None
@@ -591,11 +716,13 @@ def write_vault(g: Graph, vault: Path | str, diagrams: DiagramOptions | None = N
                     os.rmdir(sub)
 
     if diag is not None:
-        _write_canvases(vault, diag.canvases(), report)
+        boards = diag.canvases()
+        if len(r.modules) > 1:
+            starts = [r.module_of[x] for x in entry_points(g) if x in r.module_of]
+            boards["overview/Modules.canvas"] = modules_canvas(r.modules, starts)
+        _write_canvases(vault, boards, report)
         _write_if_changed(vault / VIEWER, html_for_vault(g, paths, diag, vault))
     _write_if_changed(vault / "graph.json", g.to_json())
-    obs = vault / ".obsidian" / "graph.json"
-    if not obs.exists():
-        _write_if_changed(obs, json.dumps(OBSIDIAN_GRAPH, indent=2))
+    _obsidian_graph_settings(vault / ".obsidian" / "graph.json")
     return report
 

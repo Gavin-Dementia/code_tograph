@@ -3,7 +3,7 @@
     code-tograph-query [--graph <vault or graph.json>] <command> ...
 
 Commands: overview, find, callers, callees, members, path, flow, impact,
-unused, math, status.
+changes, modules, unused, math, status.
 Without --graph, the vault named in the nearest .code_tograph.toml is used.
 
 Exit codes (the same for every command):
@@ -22,6 +22,8 @@ from collections import deque
 from pathlib import Path, PurePosixPath
 
 from .config import find_config, load_config
+from .changes import affected, by_folder, git_changes, summary as change_summary
+from .modules import build_modules
 from .analysis import class_fan_in, entry_points, fan_in, fan_out, never_called
 from .freshness import check
 from .diagrams import Diagrams
@@ -381,6 +383,84 @@ def cmd_impact(g: Graph, args, out) -> int:
     return 0 if found else 1
 
 
+def cmd_modules(g: Graph, args, out) -> int:
+    """The skeleton: modules (folders) with their size and dependencies."""
+    mods, _ = build_modules(g, args.depth)
+    names = Names(g)
+    print(f"{len(mods)} modules (folders, {args.depth or g.meta.get('module_depth') or 2} levels after src/ "
+          "or include/); -> calls into, <- called from", file=out)
+    for k, m in mods.items():
+        size = f"{len(m.functions)} fn" + (f", {len(m.classes)} class{'es' if len(m.classes) != 1 else ''}" if m.classes else "") + (
+            f", {len(m.shaders)} shaders" if m.shaders else "")
+        print(f"{k}  ({size})", file=out)
+        top = lambda c: ", ".join(f"{x} {n}" for x, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))[:args.top])
+        if m.uses:
+            print(f"  -> {top(m.uses)}" + (f", ... {len(m.uses) - args.top} more" if len(m.uses) > args.top else ""),
+                  file=out)
+        if m.used_by:
+            print(f"  <- {top(m.used_by)}" + (
+                f", ... {len(m.used_by) - args.top} more" if len(m.used_by) > args.top else ""), file=out)
+        if args.entry and m.entry:
+            ent = sorted(m.entry.items(), key=lambda kv: (-kv[1], names(kv[0])))[:args.top]
+            print("  called from outside: " + ", ".join(f"{names(x)} {n}" for x, n in ent), file=out)
+    return 0
+
+
+_MARK = {"added": "+", "modified": "~", "removed": "-"}
+
+
+def cmd_changes(g: Graph, args, out) -> int:
+    """Functions changed since the previous build (or a git ref), by folder,
+    and the unchanged functions calling them."""
+    if args.since:
+        try:
+            rec = git_changes(g, g.meta.get("project_root", "."), args.since)
+        except ValueError as e:
+            print(str(e), file=out)
+            return 2
+    else:
+        rec = g.meta.get("changes")
+        if not rec:
+            print("no change record yet: it is made when a build replaces an earlier graph "
+                  "(or use --since <git ref>)", file=out)
+            return 1
+    items = rec.get("items") or []
+    print(change_summary(rec), file=out)
+    if rec.get("note"):
+        print(f"({rec['note']})", file=out)
+    shown = 0
+    for folder, files in by_folder(items).items():
+        n = sum(len(v) for v in files.values())
+        print(f"{folder}/  ({n})", file=out)
+        for file, its in files.items():
+            print(f"  {PurePosixPath(file).name}", file=out)
+            for i in its:
+                shown += 1
+                if shown > args.limit:
+                    continue
+                calls = []
+                if i.get("calls_added"):
+                    calls.append("+" + ", +".join(i["calls_added"]))
+                if i.get("calls_removed"):
+                    calls.append("-" + ", -".join(i["calls_removed"]))
+                extra = f"  calls {'; '.join(calls)}" if calls else ""
+                at = f"  L{i['line']}" if i.get('line') else ''
+                print(f"    {_MARK[i['status']]} {i['name']}{at}{extra}", file=out)
+    if shown > args.limit:
+        print(f"... {shown - args.limit} more (--limit)", file=out)
+    if items:
+        names = Names(g)
+        aff = affected(g, items)
+        if aff:
+            print(f"calling a changed function, unchanged themselves ({len(aff)}; `impact <fn>` goes further):",
+                  file=out)
+            for nid in aff[: args.limit]:
+                print(f"  {names(nid)}  {_loc(g.nodes[nid])}", file=out)
+            if len(aff) > args.limit:
+                print(f"  ... {len(aff) - args.limit} more", file=out)
+    return 0 if items else 1
+
+
 def cmd_overview(g: Graph, args, out) -> int:
     """A text map of the codebase: entry points, hubs, classes, shaders."""
     names = Names(g)
@@ -593,6 +673,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--depth", type=int, default=6)
     s.add_argument("--limit", type=int, default=40)
     s.set_defaults(fn=cmd_impact)
+    s = sub.add_parser("changes", help="functions changed since the previous build (or --since a git ref), "
+                                       "by folder, and who calls them")
+    s.add_argument("--since", metavar="REF", help="git ref to compare the work tree with (e.g. main, HEAD~3)")
+    s.add_argument("--limit", type=int, default=80)
+    s.set_defaults(fn=cmd_changes)
+    s = sub.add_parser("modules", help="the skeleton: modules (folders), their size and dependencies")
+    s.add_argument("--depth", type=int, default=None, help="folder levels per module (default: from the build, 2)")
+    s.add_argument("--top", type=int, default=6, help="dependencies listed per module")
+    s.add_argument("--entry", action="store_true", help="also list the functions other modules call")
+    s.set_defaults(fn=cmd_modules)
     s = sub.add_parser("math", help="formulas and where they are implemented")
     s.set_defaults(fn=cmd_math)
     s = sub.add_parser("status", help="is the graph up to date with the project's HEAD?")

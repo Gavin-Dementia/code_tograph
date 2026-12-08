@@ -11,6 +11,9 @@
     diagrams  = true                       # optional: Mermaid flowcharts + overview/ canvases
     hide_trivial = true                    # optional: leave getters out of the flowcharts
     entry_points = ["Engine::tick"]        # optional: entry points besides main / shader stages
+    module_depth = 2                       # optional: folder levels per module (after src/, include/)
+    changes_since = "main"                 # optional: highlight changes since a git ref
+                                           #   (default: since the previous build)
     requires  = ">=0.2.1"                  # optional: minimum code_tograph version
     [[dispatch]]                           # optional: callables run later through a registry
     registrar  = "FrameGraph::addPass"
@@ -35,7 +38,7 @@ from .dispatch import parse_rules
 
 FILENAME = ".code_tograph.toml"
 KEYS = {"root", "build_dir", "vault", "glsl", "only", "externals", "exclude", "extra_args", "jobs",
-        "diagrams", "hide_trivial", "dispatch", "entry_points", "requires"}
+        "diagrams", "hide_trivial", "dispatch", "entry_points", "requires", "changes_since", "module_depth"}
 UPDATE_HINT = ("update it: in Claude Code `/plugin marketplace update code-tograph` then `/plugin update` "
                "(or /reload-plugins); with pip `pip install -U code_tograph`")
 
@@ -56,6 +59,8 @@ class Config:
     hide_trivial: bool | None = None
     dispatch: list = field(default_factory=list)  # [DispatchRule]
     entry_points: list[str] = field(default_factory=list)
+    changes_since: str | None = None
+    module_depth: int | None = None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -115,5 +120,7 @@ def load_config(path: Path) -> Config:
         hide_trivial=data.get("hide_trivial"),
         dispatch=parse_rules(data.get("dispatch"), warnings),
         entry_points=[str(x) for x in data.get("entry_points", [])],
+        changes_since=str(data["changes_since"]) if data.get("changes_since") else None,
+        module_depth=int(data["module_depth"]) if data.get("module_depth") else None,
         warnings=warnings,
     )

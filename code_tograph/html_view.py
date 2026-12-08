@@ -93,6 +93,10 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
             code = f.attrs.get("var_code") or {}
             math[ix[nid]] = [f.attrs.get("latex") or "",
                              [[k, code.get(k, ""), v] for k, v in (f.attrs.get("vars") or {}).items()]]
+    rec = g.meta.get("changes") or {}
+    changes = {ix[i["id"]]: "a" if i["status"] == "added" else "m"
+               for i in rec.get("items") or [] if i["status"] != "removed" and i["id"] in ix}
+    removed = [[i["name"], i.get("file") or ""] for i in rec.get("items") or [] if i["status"] == "removed"]
     return {
         "root": str(g.meta.get("project_root", "")).replace("\\", "/").rstrip("/"),
         "commit": g.meta.get("source_commit") or "",
@@ -101,6 +105,7 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
         "entries": entries, "never": never, "classes": classes, "shaders": shaders,
         "start": ix.get(start) if start else None,
         "math": math,
+        "changes": changes, "removed": removed, "changeBase": rec.get("base", ""),
     }
 
 

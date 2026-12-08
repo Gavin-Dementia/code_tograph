@@ -24,7 +24,9 @@ from .math_tags import apply_math_tags
 from .diagrams import DiagramOptions
 from .dispatch import apply_dispatch
 from .freshness import snapshot
+from .model import Graph
 from .vault_writer import write_vault
+from .changes import add_body_hashes, build_changes, git_changes, summary as change_summary
 
 KNOWN_LIMITS = [
     "Calls through function pointers / std::function are not resolved; lambdas show where they are registered "
@@ -85,6 +87,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Mermaid flowcharts in notes and overview/ canvases (default: on)")
     p.add_argument("--show-trivial", dest="hide_trivial", action="store_false", default=None,
                    help="draw getters and other trivial functions in the flowcharts too")
+    p.add_argument("--changes-since", metavar="REF", default=None,
+                   help="mark functions changed since this git ref (default: since the previous build)")
+    p.add_argument("--module-depth", type=int, default=None,
+                   help="folder levels per module, after src/ or include/ (default: 2)")
     p.add_argument("--graph-only", type=Path, metavar="FILE", help="write graph.json to FILE and skip the vault")
     p.add_argument("--warn-only", action="store_true",
                    help="always exit 0 (failures become warnings); used when run on every build")
@@ -118,6 +124,8 @@ def apply_config(args: argparse.Namespace) -> str | None:
             args.hide_trivial = cfg.hide_trivial
         args.dispatch = cfg.dispatch
         args.entry_points = cfg.entry_points
+        args.changes_since = args.changes_since or cfg.changes_since
+        args.module_depth = args.module_depth or cfg.module_depth
     args.externals = args.externals or "vulkan"
     if args.build_dir is None or args.vault is None:
         return "--build-dir and --vault are required (or a .code_tograph.toml; `code-tograph init` suggests one)"
@@ -177,6 +185,23 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 0
     return rc
+
+
+def _changes(args: argparse.Namespace, graph: Graph, root: Path) -> dict | None:
+    """The change record for this build: since a git ref if asked, else
+    since the previous graph (None on the first build)."""
+    since = getattr(args, "changes_since", None)
+    if since:
+        try:
+            return git_changes(graph, root, since)
+        except ValueError as e:
+            print(f"code_tograph: warning: {e}; comparing with the previous build instead", file=sys.stderr)
+    prev = args.graph_only if args.graph_only else Path(args.vault) / "graph.json"
+    try:
+        old = Graph.from_json(prev.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return build_changes(old, graph)
 
 
 def run(args: argparse.Namespace) -> int:
@@ -253,8 +278,13 @@ def run(args: argparse.Namespace) -> int:
         "glsl_dirs": sorted(_rel(root, Path(d)) for d in args.glsl),
         "entry_points": list(getattr(args, "entry_points", None) or []),
         "externals": args.externals,  # which library calls were recorded
+        "module_depth": getattr(args, "module_depth", None) or 2,
         "limits": KNOWN_LIMITS,
     })
+    add_body_hashes(graph, root)
+    changes = _changes(args, graph, root)
+    if changes is not None:
+        graph.meta["changes"] = changes
 
     try:
         if args.graph_only:
@@ -277,6 +307,8 @@ def run(args: argparse.Namespace) -> int:
           f"{s.get('class', 0)} classes, {s.get('shader', 0)} shaders, {math.formulas} formulas, "
           f"{report.parsed} TUs parsed / {report.cached} cached, "
           f"{len(report.errors)} TUs with errors{wrote} ({time.monotonic() - t0:.1f}s)")
+    if changes is not None:
+        print(f"changes: {change_summary(changes)}")
     return 5 if math.errors else 0
 
 

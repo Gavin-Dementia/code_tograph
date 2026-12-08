@@ -1,0 +1,161 @@
+"""Module skeleton: the code grouped by folder, and who depends on whom
+(see docs/design.md).
+
+A module is a folder path with the usual source roots taken out, so
+``src/vulkan/frame/X.cpp`` and ``include/vulkan/frame/X.h`` are both module
+``vulkan/frame``; ``depth`` keeps that many folder levels (default 2).
+Dependencies are calls (and inferred registry dispatch) between functions
+of different modules, and shader loads.
+"""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import PurePosixPath
+
+from .model import Graph
+
+SOURCE_ROOTS = {"src", "source", "sources", "include", "includes", "inc", "lib", "libs"}
+DEPTH = 2
+TOP = "(root)"  # files directly under the project root
+DEP_RELS = ("calls", "dispatches", "loads_shader")
+
+
+def module_of(file: str | None, depth: int = DEPTH) -> str | None:
+    if not file:
+        return None
+    parts = list(PurePosixPath(file).parts[:-1])
+    if parts and (parts[0].startswith("/") or ":" in parts[0]):
+        return None  # outside the project
+    if len(parts) > 1 and parts[0].lower() in SOURCE_ROOTS:
+        parts = parts[1:]  # src/vulkan/x.cpp and include/vulkan/x.h -> vulkan
+    if not parts:
+        return TOP
+    return "/".join(parts[:max(1, depth)])
+
+
+@dataclass
+class Module:
+    key: str
+    files: set[str] = field(default_factory=set)
+    functions: list[str] = field(default_factory=list)  # functions and lambdas
+    classes: list[str] = field(default_factory=list)
+    shaders: list[str] = field(default_factory=list)
+    uses: Counter = field(default_factory=Counter)      # module -> number of call / load edges
+    used_by: Counter = field(default_factory=Counter)
+    entry: Counter = field(default_factory=Counter)     # function -> callers from other modules
+
+
+def depth_of(g: Graph) -> int:
+    try:
+        return max(1, int(g.meta.get("module_depth") or DEPTH))
+    except (TypeError, ValueError):
+        return DEPTH
+
+
+def build_modules(g: Graph, depth: int | None = None) -> tuple[dict[str, Module], dict[str, str]]:
+    """-> ({key: Module}, {node id: module key})."""
+    depth = depth or depth_of(g)
+    mods: dict[str, Module] = {}
+    of: dict[str, str] = {}
+    for n in g.nodes.values():
+        if n.kind not in ("function", "lambda", "class", "shader") or not n.file:
+            continue
+        if n.kind == "function" and not n.defined:
+            continue
+        key = module_of(n.file, depth)
+        if key is None:
+            continue
+        m = mods.setdefault(key, Module(key))
+        m.files.add(n.file)
+        of[n.id] = key
+        {"function": m.functions, "lambda": m.functions, "class": m.classes, "shader": m.shaders}[n.kind].append(n.id)
+    for e in g.edges.values():
+        if e.relation not in DEP_RELS:
+            continue
+        a, b = of.get(e.src), of.get(e.dst)
+        if a is None or b is None or a == b:
+            continue
+        mods[a].uses[b] += 1
+        mods[b].used_by[a] += 1
+        mods[b].entry[e.dst] += 1
+    return dict(sorted(mods.items())), of
+
+
+def layers(mods: dict[str, Module], starts: list[str] | None = None) -> list[list[str]]:
+    """Columns for a left-to-right drawing, callers left of callees.
+    A depth-first walk over "calls into", from ``starts`` (the modules
+    holding the entry points) and then from modules nobody calls, marks the
+    edges that close a cycle; without them, each module goes one column right
+    of its rightmost caller."""
+    order = [k for k in (starts or []) if k in mods]
+    order += sorted((k for k in mods if not mods[k].used_by), key=lambda k: k)
+    order += sorted(mods, key=lambda k: (len(mods[k].used_by), k))
+    back: set[tuple[str, str]] = set()
+    state: dict[str, int] = {}
+    for root in order:
+        if root in state:
+            continue
+        stack = [(root, iter(sorted(mods[root].uses, key=lambda d: (-mods[root].uses[d], d))))]
+        state[root] = 1
+        while stack:
+            k, it = stack[-1]
+            nxt = next(it, None)
+            if nxt is None:
+                state[k] = 2
+                stack.pop()
+            elif nxt not in mods:
+                continue
+            elif state.get(nxt) == 1:
+                back.add((k, nxt))
+            elif nxt not in state:
+                state[nxt] = 1
+                stack.append((nxt, iter(sorted(mods[nxt].uses, key=lambda d: (-mods[nxt].uses[d], d)))))
+    col: dict[str, int] = {}
+
+    def column(k: str) -> int:
+        if k not in col:
+            col[k] = 0  # guard; the remaining edges have no cycle
+            col[k] = max([column(u) + 1 for u in mods[k].used_by if u in mods and (u, k) not in back] or [0])
+        return col[k]
+
+    for k in mods:
+        column(k)
+    out: dict[int, list[str]] = {}
+    for k, c in col.items():
+        out.setdefault(c, []).append(k)
+    return [sorted(out[c]) for c in sorted(out)]
+
+
+def note_name(key: str) -> str:
+    """Note file name for a module: ``vulkan/frame`` -> ``vulkan.frame (module)``."""
+    return key.replace("/", ".") + " (module)"
+
+
+def canvas(mods: dict[str, Module], starts: list[str] | None = None, min_edges: int = 1) -> str:
+    """overview/Modules.canvas: one box per module (linking its note),
+    columns by dependency, arrows labelled with the number of calls."""
+    import hashlib
+
+    def cid(s: str) -> str:
+        return hashlib.sha1(s.encode()).hexdigest()[:16]
+
+    nodes, edges = [], []
+    x = 0
+    for column in layers(mods, starts):
+        width = max(220, max(10 * len(note_name(k)) + 40 for k in column))
+        for i, k in enumerate(column):
+            m = mods[k]
+            text = (f"[[{note_name(k)}|{k}]]\n{len(m.functions)} functions"
+                    + (f", {len(m.classes)} class{'es' if len(m.classes) != 1 else ''}" if m.classes else "")
+                    + (f", {len(m.shaders)} shader{'s' if len(m.shaders) != 1 else ''}" if m.shaders else ""))
+            nodes.append({"id": cid(k), "type": "text", "text": text, "x": x, "y": i * 110,
+                          "width": width, "height": 80})
+        x += width + 160
+    for k, m in mods.items():
+        for dst, n in sorted(m.uses.items()):
+            if n >= min_edges and dst in mods:
+                edges.append({"id": cid(f"{k}->{dst}"), "fromNode": cid(k), "fromSide": "right",
+                              "toNode": cid(dst), "toSide": "left", "label": str(n)})
+    return json.dumps({"nodes": nodes, "edges": edges}, indent=1) + "\n"

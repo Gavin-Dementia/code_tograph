@@ -3,6 +3,15 @@
 Turns a C++ / GLSL codebase into an [Obsidian](https://obsidian.md) vault you
 can read as a map of the code, and that Claude Code can query:
 
+- **a skeleton by module**: functions grouped by folder (`src/vulkan/frame`
+  and `include/vulkan/frame` are module `vulkan/frame`), one note per module
+  with what it depends on, what uses it and the functions other modules call,
+  plus an `overview/Modules.canvas` board of the dependencies;
+- **what changed**: every build compares itself with the previous one at
+  function level (added / modified / removed, calls gained or lost);
+  `changes.md` lists them by folder, changed notes are tagged `#changed`
+  (coloured in Graph view) and the viewer marks them; or compare with a git
+  ref (`changes_since = "main"`) to see what a branch touched;
 - **one note per function**, with its callees listed *in the order they run*
   and links to its callers; Obsidian's Graph view draws the calls as arrows;
 - **lambdas as their own notes**, labelled by where they are registered
@@ -110,6 +119,8 @@ uvx --from code-tograph code-tograph-query --graph ../my-vault callers Renderer:
    # hide_trivial = true        # leave getters (no calls, <= 5 lines) out of the flowcharts
    # entry_points = ["Engine::tick"]   # roots besides main / shader stages (overview, unused)
    # requires  = ">=0.2.1"      # minimum code_tograph version for everyone on the project
+   # module_depth = 2           # folder levels per module, after src/ or include/
+   # changes_since = "main"     # mark changes since a git ref instead of since the previous build
 
    # callables registered now and run later (render-graph passes, event
    # handlers) are invisible to the compiler; a rule adds inferred
@@ -141,10 +152,13 @@ code/cpp/_free/<function>.md
 code/glsl/<shader file>/...              shader hub note + its functions
 code/external/vulkan/vkCmdDraw.md        Vulkan calls at the leaves
 formulas/<slug>.md
+modules/<module> (module).md             a folder: its dependencies both ways, interface, classes, files
+changes.md                               what changed since the previous build (or a git ref), by folder
 code_tograph.html                        interactive call-flow viewer (open in a browser)
 overview/Call flow.canvas                call tree from main (or the biggest entry point)
 overview/Lambdas by owner.canvas         lambdas registered per function, and shaders they reach
 overview/Shaders.canvas                  C++ loaders -> shaders -> includes
+overview/Modules.canvas                  modules, callers left of callees, arrows labelled with call counts
 index.md                                 viewer link, counts, entry points, never-called functions, classes, source commit
 graph.json                               the whole graph, for queries
 ```
@@ -196,6 +210,8 @@ If a function disappears but its note has your text, the note moves to
 | Command | Answers |
 |---|---|
 | `overview` | entry points, most-called functions, coordinators, classes, shaders |
+| `modules` | the skeleton: each module (folder) with its size, what it calls into and what calls it (`--entry` adds the functions other modules call) |
+| `changes [--since <ref>]` | functions added / modified / removed since the previous build (or a git ref, against the work tree), by folder, and the unchanged functions calling them |
 | `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites; `callers` of a shader (`mesh.frag`, `shaders/mesh.frag`, `mesh.frag.spv` or `mesh.frag::main`) lists the C++ that loads it and the shaders that include it |
 | `members <Class>` | a class's methods with caller counts |
 | `path <a> <b>` | shortest call chains from a to b; a hop marked `defines lambda` is where a lambda is created, not run, and the chains it actually runs through follow (`--calls-only` for just those) |

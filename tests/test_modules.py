@@ -1,0 +1,71 @@
+import json
+from pathlib import Path
+
+from code_tograph.model import Edge, Graph, Node
+from code_tograph.modules import build_modules, canvas, layers, module_of
+from code_tograph.query import main as query
+from code_tograph.vault_writer import write_vault
+
+
+def test_module_of():
+    assert module_of("src/vulkan/frame/FrameRenderer.cpp") == "vulkan/frame"
+    assert module_of("include/vulkan/frame/FrameRenderer.h") == "vulkan/frame"
+    assert module_of("src/vulkan/frame/deep/x.cpp") == "vulkan/frame"
+    assert module_of("src/vulkan/frame/deep/x.cpp", depth=3) == "vulkan/frame/deep"
+    assert module_of("src/main.cpp") == "src"
+    assert module_of("shaders/common/pbr.glsl") == "shaders/common"
+    assert module_of("main.cpp") == "(root)"
+    assert module_of("C:/sdk/include/vulkan.h") is None
+    assert module_of(None) is None
+
+
+def _graph() -> Graph:
+    g = Graph(meta={"project_root": "D:/P"})
+
+    def fn(nid, q, file):
+        g.add_node(Node(nid, "function", q.split("::")[-1], file, 1, 3, attrs={"qualified": q, "params": []}))
+
+    fn("app", "App::run", "src/core/App.cpp")
+    fn("draw", "Renderer::draw", "src/vulkan/frame/Renderer.cpp")
+    fn("dev", "Device::get", "src/vulkan/device/Device.cpp")
+    fn("dev2", "Device::create", "src/vulkan/device/Device.cpp")
+    g.add_node(Node("shader:shaders/a.frag", "shader", "a.frag", "shaders/a.frag", 1))
+    g.add_edge(Edge("app", "calls", "draw", [2]))
+    g.add_edge(Edge("draw", "calls", "dev", [2]))
+    g.add_edge(Edge("draw", "calls", "dev2", [3]))
+    g.add_edge(Edge("app", "calls", "dev", [3]))
+    g.add_edge(Edge("draw", "loads_shader", "shader:shaders/a.frag", [2]))
+    return g.finalize()
+
+
+def test_dependencies_and_layers():
+    mods, of = build_modules(_graph())
+    assert set(mods) == {"core", "vulkan/frame", "vulkan/device", "shaders"}
+    assert mods["vulkan/frame"].uses == {"vulkan/device": 2, "shaders": 1}
+    assert mods["vulkan/device"].used_by == {"vulkan/frame": 2, "core": 1}
+    assert mods["vulkan/device"].entry == {"dev": 2, "dev2": 1}
+    assert layers(mods) == [["core"], ["vulkan/frame"], ["shaders", "vulkan/device"]]
+    board = json.loads(canvas(mods))
+    assert len(board["nodes"]) == 4 and {e["label"] for e in board["edges"]} == {"1", "2"}
+    assert any("[[vulkan.frame (module)|vulkan/frame]]" in n["text"] for n in board["nodes"])
+
+
+def test_module_notes_and_query(tmp_path: Path, capsys):
+    g = _graph()
+    write_vault(g, tmp_path / "v")
+    note = (tmp_path / "v" / "modules" / "vulkan.device (module).md").read_text(encoding="utf-8")
+    assert "## Used by\n- [[vulkan.frame (module)|vulkan/frame]] - 2 calls\n- [[core (module)|core]] - 1 call" in note
+    assert "## Called from other modules\n- [[Device.get]] - 2" in note
+    assert "`src/vulkan/device/Device.cpp`" in note
+    assert (tmp_path / "v" / "overview" / "Modules.canvas").is_file()
+    fn = next((tmp_path / "v").rglob("Device.get.md")).read_text(encoding="utf-8")
+    assert "module [[vulkan.device (module)|vulkan/device]]" in fn
+    index = (tmp_path / "v" / "index.md").read_text(encoding="utf-8")
+    assert "## Modules (folders)" in index
+
+    capsys.readouterr()
+    assert query(["--graph", str(tmp_path / "v"), "modules", "--entry"]) == 0
+    out = capsys.readouterr().out
+    assert "4 modules" in out
+    assert "vulkan/frame  (1 fn)\n  -> vulkan/device 2, shaders 1\n  <- core 1" in out
+    assert "called from outside: Device::get 2, Device::create 1" in out
