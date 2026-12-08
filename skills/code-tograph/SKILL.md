@@ -51,7 +51,8 @@ on, and prints suggested settings. Show those to the user; create the file
 new file in their project. Do not reconfigure their build without asking.
 
 Optional keys: `entry_points = ["Engine::tick"]` (roots besides `main` and
-shader stages, for `overview` / `unused`), and `[[dispatch]]` rules for
+shader stages, for `overview` / `unused`), `requires = ">=x.y.z"` (minimum
+code_tograph version, useful once the file uses newer keys), and `[[dispatch]]` rules for
 callables registered now and run later (render-graph passes, event
 handlers), which the compiler cannot see:
 
@@ -93,7 +94,10 @@ edges are inferred, not compiler-resolved.
 Names can be `Class::method`, `Class.method` (the note name), a bare name if
 unique, `Class.method(int)` for one overload, `Class::get() const` for the
 const one of an accessor pair, `Parent::fn/addPass(Name)` for a lambda, or
-`file.frag::main` for a shader stage's function. Quote names with spaces. An ambiguous
+`file.frag::main` for a shader stage's function. A shader file (`triangle.frag`,
+`shaders/triangle.frag`, `triangle.frag.spv`) also works: for "which C++
+loads this shader" run `CGQ callers "<shader>"` and read the `loaded by`
+lines (`included by` for a shared .glsl). Quote names with spaces. An ambiguous
 name prints the candidates (exit code 2): pick one and rerun, or ask which
 was meant.
 
@@ -103,8 +107,13 @@ not answer (unknown or ambiguous name, no graph, bad settings: the message
 says which).
 
 Answer from the command output (it is short on purpose; don't read
-`graph.json` directly). Cite call sites as `file:line`. In `flow` output a
-gap in the numbering means hidden external calls (a line says how many);
+`graph.json` directly). Cite call sites as `file:line`; a site already
+written `path:line` is in another file than the function (e.g. a default
+argument in a header). In `flow` output a gap in the numbering means hidden
+getters or external calls (a line says how many; rerun with `--getters` if
+an accessor matters), and numbers follow evaluation order, so their lines
+need not increase; long site lists are shortened to `L1, L2, … (+N)`
+(`callees` gives them all);
 `~` lines are inferred registry dispatch. In `path` output a hop marked
 `defines lambda` is where the lambda is created / registered, not where it
 runs; use the "runs through" chains that follow it to say how it executes.
@@ -164,7 +173,7 @@ approval.
    ```
    // @math[<slug>] <Title>:
    //   <LaTeX, one or more indented lines>
-   // @math-var <symbol>: <meaning> (<parameter or variable in the code>)
+   // @math-var <symbol> = <variable / parameter / function in the code>: <meaning>
    ```
 
    Directly above the function (only blank/comment lines between). Use

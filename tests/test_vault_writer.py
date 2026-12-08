@@ -177,3 +177,26 @@ def test_long_names_are_capped_and_unique(tmp_path: Path):
     assert len(set(names)) == 2
     assert all(len(n) <= MAX_NAME for n in names)
     write_vault(g, tmp_path)
+
+
+def _with_formula() -> Graph:
+    g = _graph()
+    g.add_node(Node("math:fresnel", "formula", "Fresnel", "src/b.cpp", 3, 5,
+                    attrs={"title": "Fresnel (Schlick)", "latex": "F = F_0 + (1 - F_0)(1 - \\cos\\theta)^5",
+                           "defined_at": "src/b.cpp:3", "vars": {"F_0": "reflectance", "\\theta": "angle"},
+                           "var_code": {"F_0": "F0"}}))
+    g.add_edge(Edge("F:ci", "implements", "math:fresnel", [3]))
+    g.add_edge(Edge("F:draw", "uses_formula", "math:fresnel", [44]))
+    return g.finalize()
+
+
+def test_function_note_shows_the_formula_inline(tmp_path: Path):
+    write_vault(_with_formula(), tmp_path / "v")
+    note = next((tmp_path / "v").rglob("Buffer.create(int).md")).read_text(encoding="utf-8")
+    assert "> [!math]- implements [[fresnel|Fresnel (Schlick)]]" in note
+    assert "> $$\n> F = F_0 + (1 - F_0)(1 - \\cos\\theta)^5\n> $$" in note
+    assert "> - $F_0$ (`F0`): reflectance" in note and "> - $\\theta$: angle" in note
+    used = next((tmp_path / "v").rglob("FrameRenderer.draw.md")).read_text(encoding="utf-8")
+    assert "> [!math]- uses [[fresnel|Fresnel (Schlick)]]" in used
+    formula = next((tmp_path / "v").rglob("fresnel.md")).read_text(encoding="utf-8")
+    assert "- $F_0$ (`F0`): reflectance" in formula

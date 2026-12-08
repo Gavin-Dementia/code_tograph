@@ -19,7 +19,7 @@ from urllib.parse import quote
 from .analysis import entry_points, never_called
 from .diagrams import DiagramOptions, Diagrams
 from .html_view import FILENAME as VIEWER, html_for_vault
-from .model import Graph, Node
+from .model import Graph, Node, site_label
 from .names import function_suffixes
 
 MARKER = "<!-- code_tograph:user -->"
@@ -209,7 +209,7 @@ class _Renderer:
         edges.sort(key=lambda e: (e.attrs.get("order", 0), e.dst))
         lines = []
         for i, e in enumerate(edges, 1):
-            sites = ", ".join(f"L{s}" for s in e.sites)
+            sites = ", ".join(site_label(s) for s in e.sites)
             extra = " (lambda)" if e.relation == "defines_lambda" else ""
             lines.append(f"{i}. {self.link(e.dst)}{extra}" + (f" - {sites}" if sites else ""))
         return lines
@@ -219,7 +219,7 @@ class _Renderer:
         for e in self.g.in_edges(nid, ["calls"]):
             src = self.g.nodes.get(e.src)
             where = PurePosixPath(src.file).name + " " if src is not None and src.file else ""
-            sites = ", ".join(f"L{s}" for s in e.sites)
+            sites = ", ".join(site_label(s) for s in e.sites)
             out.append((PurePosixPath(self.paths.get(e.src, e.src)).name.lower(),
                         f"- {self.link(e.src)}" + (f" - {where}{sites}" if sites else "")))
         return [line for _, line in sorted(out)]
@@ -227,7 +227,7 @@ class _Renderer:
     def shader_loads(self, nid: str) -> list[str]:
         out = []
         for e in self.g.out_edges(nid, ["loads_shader"]):
-            sites = ", ".join(f"L{s}" for s in e.sites)
+            sites = ", ".join(site_label(s) for s in e.sites)
             out.append(f"- loads {self.link(e.dst)}" + (f" - {sites}" if sites else ""))
         return sorted(out)
 
@@ -238,12 +238,30 @@ class _Renderer:
         edges = self.g.out_edges(nid, ["dispatches"])
         return sorted(f"- {self.link(e.dst)} (via {e.attrs.get('via', '?')})" for e in edges)
 
+    def symbols(self, f: Node) -> list[str]:
+        code = f.attrs.get("var_code") or {}
+        return [f"- ${k}$" + (f" (`{code[k]}`)" if k in code else "") + (f": {v}" if v else "")
+                for k, v in (f.attrs.get("vars") or {}).items()]
+
     def formulas(self, nid: str) -> list[str]:
+        """One folded callout per formula: the link, the LaTeX and the
+        symbols, so the note shows the math without opening the formula."""
         out = []
         for e in self.g.out_edges(nid, ["implements", "uses_formula"]):
             verb = "implements" if e.relation == "implements" else "uses"
-            out.append(f"- {verb} {self.link(e.dst)}")
-        return sorted(out)
+            f = self.g.nodes.get(e.dst)
+            link = self.link(e.dst)
+            title = (f.attrs.get("title") or "").replace("|", "/").replace("]", ")") if f else ""
+            if title and link.startswith("[[") and link.endswith("]]"):
+                link = f"{link[:-2]}|{title}]]"  # show the title, link to the note
+            lines = [f"> [!math]- {verb} {link}"]
+            latex = (f.attrs.get("latex") or "").strip() if f else ""
+            if latex:
+                lines += ["> $$"] + [f"> {x}" for x in latex.splitlines()] + ["> $$"]
+            if f is not None:
+                lines += [f"> {x}" for x in self.symbols(f)]
+            out.append((verb != "implements", e.dst, "\n".join(lines)))
+        return ["\n\n".join(x for *_, x in sorted(out))] if out else []
 
     def flow(self, kind: str, nid: str) -> str:
         if self.diagrams is None:
@@ -359,7 +377,7 @@ class _Renderer:
         body = f"# {a.get('title') or n.name}\n\n$$\n{a.get('latex', '')}\n$$\n"
         vars_ = a.get("vars") or {}
         if vars_:
-            body += self.section("Symbols", [f"- ${k}$: {v}" for k, v in vars_.items()])
+            body += self.section("Symbols", self.symbols(n))
         body += self.section("Implemented by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["implements"])])
         body += self.section("Used by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["uses_formula"])])
         return fm + body

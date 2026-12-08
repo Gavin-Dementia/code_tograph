@@ -67,3 +67,13 @@ def test_viewer_script_parses(tmp_path: Path):
     f.write_text(js, encoding="utf-8")
     r = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_formula_latex_reaches_the_viewer():
+    from tests.test_vault_writer import _with_formula
+    d = _data(_with_formula())
+    i = next(k for k, row in enumerate(d["nodes"]) if row[1] == "formula")
+    latex, syms = d["math"][i]
+    assert latex.startswith("F = F_0")
+    assert ["F_0", "F0", "reflectance"] in syms and ["\\theta", "", "angle"] in syms
+    assert "mathHtml" in render_html(d)

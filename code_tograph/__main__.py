@@ -27,7 +27,8 @@ from .freshness import snapshot
 from .vault_writer import write_vault
 
 KNOWN_LIMITS = [
-    "Calls through function pointers / std::function are not resolved; lambdas show where they are registered.",
+    "Calls through function pointers / std::function are not resolved; lambdas show where they are registered "
+    "(a [[dispatch]] rule in .code_tograph.toml adds inferred 'may run' edges).",
     "Virtual calls point at the declared method, not every override.",
     "Calls produced by macros are attributed to the expansion site.",
 ]
@@ -251,6 +252,7 @@ def run(args: argparse.Namespace) -> int:
         "inputs": snapshot(root, inputs),
         "glsl_dirs": sorted(_rel(root, Path(d)) for d in args.glsl),
         "entry_points": list(getattr(args, "entry_points", None) or []),
+        "externals": args.externals,  # which library calls were recorded
         "limits": KNOWN_LIMITS,
     })
 

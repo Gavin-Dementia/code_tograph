@@ -1,9 +1,10 @@
 # Design
 
 ```
-compile_commands.json ─> cpp_extract (libclang) ──┐
-shader dirs ───────────> glsl_extract (tree-sitter)┼─> Graph ─> math_tags ─> graph.json ─> vault_writer ─> Obsidian vault
-                                                   │                             └─> query (Claude skill)
+compile_commands.json ─> cpp_extract (libclang) ─────┐
+shader dirs ───────────> glsl_extract (tree-sitter) ─┴─> Graph ─> dispatch ─> math_tags ─> graph.json
+                                                                                               ├─> vault_writer ─> notes, diagrams, viewer
+                                                                                               └─> query (Claude skill)
 ```
 
 Extractors never write notes and the writer never parses code: the graph
@@ -18,10 +19,10 @@ with call-site lines.
 | kind | id | notes |
 |---|---|---|
 | `function` | libclang USR (C++), `glsl:<file>#<name>(<param types>)` | `qualified`, `signature`, `params`, `file`, `line`, `end_line`, `lang`, `class` / `shader` |
-| `lambda` | `<parent id>#lambda@<line>` | `parent`, `label` |
+| `lambda` | `<parent id>#lambda@<line>` | `parent`, `label`, `registered_by` (the call it is passed to), `registered_with` (enum tags in that call) |
 | `class` | USR | `methods` |
 | `shader` | `shader:<path>` | `stage` (from the extension), `includes` |
-| `formula` | `math:<slug>` | `latex`, `title`, `vars`, `defined_at` |
+| `formula` | `math:<slug>` | `latex`, `title`, `vars`, `var_code`, `defined_at` |
 | `external` | USR, or `glsl-builtin:<name>` | `origin` (`vulkan`, `glsl`, ...) |
 
 | relation | from -> to |
@@ -32,13 +33,16 @@ with call-site lines.
 | `includes` | shader -> shader |
 | `loads_shader` | function -> shader; `spv` literal |
 | `implements` / `uses_formula` | function -> formula |
+| `dispatches` | function -> lambda, inferred from a `[[dispatch]]` rule; `via` (registrar), `when` (tag) |
 
-`file` is relative to the project root. `order` ranks a caller's calls by
+`file` is relative to the project root. A site is a line in the source
+node's file, or `"path:line"` when it is elsewhere (a default argument
+declared in a header, inline code from another file). `order` ranks a caller's calls by
 evaluation position (end of the call expression, so `a.f(b())` gives
 `a, b, f`). The same function seen from many translation units is merged;
 a definition wins over a declaration. `graph.json` also records the
-project's git commit (`-dirty` if modified) so queries can say whether the
-graph is stale.
+project's git commit (`-dirty` if modified) for display, and a snapshot of
+its inputs for freshness (see below).
 
 ## C++ (`cpp_extract.py`)
 
@@ -79,11 +83,23 @@ graph is stale.
   `.spv` (`.../mesh.frag.spv` -> `mesh.frag`, the glslc / CMake convention).
   Unmatched literals are reported.
 
+## Registry dispatch (`dispatch.py`)
+
+A `[[dispatch]]` rule names a registrar and its dispatchers; every lambda
+whose `registered_by` is the registrar gets a `dispatches` edge from each
+dispatcher, or only from the dispatchers whose tag appears in its
+`registered_with` (`untagged` covers registrations relying on a default).
+Rules naming nothing in the graph are warnings, not errors.
+
 ## Formulas (`math_tags.py`)
 
 `@math[slug] Title:` starts a definition; indented comment lines after it are
 the LaTeX (or the text after the colon); `@math-var sym: meaning` lines form
-a symbol table; `@math-ref[slug]` marks a use. A tag attaches to the function
+a symbol table (`vars`), and `@math-var sym = codeName: meaning` also records
+the name in the code (`var_code`; only when the right side is an identifier,
+member path or call, so `a = b + c` stays a symbol). Function notes repeat the
+LaTeX and symbols in a folded callout; the viewer shows the LaTeX as text
+(no TeX renderer is bundled, to keep the page small and offline); `@math-ref[slug]` marks a use. A tag attaches to the function
 starting on the first code line after its comment, else to the innermost
 function containing it. Duplicate slugs are errors (exit code 5, vault still
 written); unattached tags and unknown refs are warnings.
@@ -126,7 +142,10 @@ One self-contained HTML file: the template plus the graph as compact JSON
 an SVG tree around one function (callees right, callers left), laid out only
 when the view changes (select, expand, filter): no force simulation, no
 animation loop, no CDN. At most 30 children per box ("+N more") and 600
-boxes per view.
+boxes per view. Every focus is a browser history entry (`pushState`, URL hash
+= note path), so back / forward and links into the page (including a changed
+hash while it is open) all navigate. Inferred `dispatches` edges are drawn in
+their own colour with a tooltip and a legend.
 
 ## Principles
 
@@ -149,6 +168,32 @@ TU cache's dependency lists), shader files, `compile_commands.json`.
 shader files in the shader dirs. Edits anywhere else (build scripts, docs,
 settings) do not make the graph stale.
 
+## Settings (`config.py`)
+
+`.code_tograph.toml` is committed and read by whatever version each person
+has installed, so unknown keys (also inside `[[dispatch]]`) are warnings and
+are ignored; `requires = ">=x.y.z"` turns a too-old version into an error
+that says how to update. Settings errors print `code_tograph: ...` and exit
+2 in every command (build, query, serve).
+
+## Queries (`query.py`)
+
+Text output kept short for Claude. Exit codes are shared by all commands:
+0 answered, 1 answered but empty (no matches / callers / callees / path /
+formulas), 2 could not answer (unknown or ambiguous name, no graph, bad
+settings). `path`, `flow` and `impact` follow `calls`, `defines_lambda` and
+`dispatches`; `path` labels a `defines_lambda` hop "defines lambda" (created
+there, not run there) and then also lists the chains over `calls` and
+`dispatches` only. `impact` of a registrar / dispatcher also lists the
+lambdas registered through it / run by it. `callers` of a shader, or of
+its stage's `main`, lists the `loads_shader` and `includes` edges into it.
+`flow` hides trivial callees (the diagrams' getter rule) unless `--getters`,
+shortens more than 3 sites to `L1, L2, … (+N)`, and says what it hid.
+`callees` adds a line on what the graph does not record (library calls
+outside the build's `externals` setting, kept in `graph.json`, and calls
+through std::function / function pointers) when the answer is empty or
+only inferred.
+
 ## Setup (`init_cmd.py`) and analysis (`analysis.py`)
 
 `code-tograph init` reads every `CMakeCache.txt` under the project (generator,
@@ -162,7 +207,7 @@ destructors) and possibly unused.
 
 Calls through `std::function` and function pointers (other than `PFN_vk*`)
 are not resolved, so the static graph shows where a lambda is registered,
-not when it runs. Virtual calls point at the declared method. Macro calls are
+not when it runs, unless a `[[dispatch]]` rule adds the inferred edges. Virtual calls point at the declared method. Macro calls are
 attributed to the expansion site. GLSL resolution has no type inference.
 
 A runtime trace (scoped markers recording the real per-frame call order,

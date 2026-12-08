@@ -17,6 +17,32 @@ SCHEMA = 1
 ORDERED_RELATIONS = ("calls", "defines_lambda")
 
 
+# A call site is a line number in the source node's own file, or
+# "path:line" when it is in another file (a default argument declared in a
+# header, an inline function's body pulled in from a header).
+def site_key(s: int | str) -> tuple:
+    return (0, s, "") if isinstance(s, int) else (1, 0, str(s))
+
+
+def site_label(s: int | str) -> str:
+    """``41`` -> ``L41``; ``"include/a.h:41"`` stays as it is."""
+    return f"L{s}" if isinstance(s, int) else str(s)
+
+
+def site_line(s: int | str) -> int:
+    if isinstance(s, int):
+        return s
+    try:
+        return int(str(s).rsplit(":", 1)[1])
+    except (IndexError, ValueError):
+        return 0
+
+
+def site_where(file: str | None, s: int | str) -> str:
+    """Full location: ``file:line`` for a line, the site itself for ``path:line``."""
+    return f"{file or '?'}:{s}" if isinstance(s, int) else str(s)
+
+
 @dataclass
 class Node:
     id: str
@@ -59,7 +85,7 @@ class Edge:
     src: str
     relation: str
     dst: str
-    sites: list[int] = field(default_factory=list)
+    sites: list[int | str] = field(default_factory=list)
     attrs: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -136,10 +162,10 @@ class Graph:
     def add_edge(self, edge: Edge) -> Edge:
         old = self.edges.get(edge.key)
         if old is None:
-            edge.sites = sorted(set(edge.sites))
+            edge.sites = sorted(set(edge.sites), key=site_key)
             self.edges[edge.key] = edge
             return edge
-        old.sites = sorted(set(old.sites) | set(edge.sites))
+        old.sites = sorted(set(old.sites) | set(edge.sites), key=site_key)
         for k, v in edge.attrs.items():
             if k == "pos" and "pos" in old.attrs:
                 old.attrs["pos"] = min(old.attrs["pos"], v)
@@ -168,7 +194,7 @@ class Graph:
             pos = e.attrs.get("pos")
             if pos:
                 return (pos[0], pos[1], e.dst)
-            return (e.sites[0] if e.sites else 1 << 30, 0, e.dst)
+            return (site_line(e.sites[0]) if e.sites else 1 << 30, 0, e.dst)
 
         for edges in by_src.values():
             if all("pos" not in e.attrs and "order" in e.attrs for e in edges):

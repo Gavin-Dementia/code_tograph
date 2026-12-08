@@ -24,7 +24,8 @@ from pathlib import Path, PurePosixPath
 from .config import find_config, load_config
 from .analysis import class_fan_in, entry_points, fan_in, fan_out, never_called
 from .freshness import check
-from .model import Edge, Graph, Node
+from .diagrams import Diagrams
+from .model import Edge, Graph, Node, site_label, site_where
 from .names import Names
 from .vault_writer import note_paths
 
@@ -54,11 +55,24 @@ def resolve(g: Graph, name: str) -> list[Node]:
             lambda n: eq(n.attrs.get("qualified", ""), name.replace(".", "::")),
             lambda n: any(eq(k, name) for k, v in notes.items() if v == n.id),
             lambda n: eq(n.name, name) and n.kind != "class",
+            lambda n: n.kind == "shader" and _shader_named(n, name, eq),
         ):
             hits = [n for n in g.nodes.values() if n.kind != "formula" and test(n)]
             if hits:
                 return sorted(hits, key=lambda n: n.id)
     return []
+
+
+def _shader_named(n: Node, name: str, eq) -> bool:
+    """A shader by its path, a trailing part of it (``shaders/x.frag`` for
+    ``assets/shaders/x.frag``) or its .spv name (``x.frag.spv``)."""
+    path = (n.file or "").replace("\\", "/")
+    want = name.replace("\\", "/").strip("/")
+    if want.lower().endswith(".spv"):
+        want = want[:-4]
+    if not want or not path:
+        return False
+    return eq(path, want) or eq(path[-len(want) - 1:], "/" + want)
 
 
 def _one(g: Graph, name: str, out) -> Node | None:
@@ -79,8 +93,29 @@ def _loc(n: Node) -> str:
     return f"{n.file}:{n.line}" if n.file else "(external)"
 
 
-def _sites(e: Edge) -> str:
-    return ", ".join(f"L{s}" for s in e.sites)
+def _sites(e: Edge, fold: bool = False) -> str:
+    """``L12, L15``; with ``fold``, more than 3 sites -> ``L12, L15, … (+18)``."""
+    sites = [site_label(s) for s in e.sites]
+    if fold and len(sites) > 3:
+        return f"{sites[0]}, {sites[1]}, … (+{len(sites) - 2})"
+    return ", ".join(sites)
+
+
+def _shader_of(g: Graph, n: Node) -> Node | None:
+    """The shader a node stands for: itself, or the shader whose stage
+    entry point (``main``) it is."""
+    if n.kind == "shader":
+        return n
+    if n.kind == "function" and n.name == "main" and n.attrs.get("shader") in g.nodes:
+        return g.nodes[n.attrs["shader"]]
+    return None
+
+
+def _externals_note(g: Graph) -> str:
+    mode = g.meta.get("externals")  # absent in older graphs
+    what = {"vulkan": "calls into std and other non-Vulkan libraries",
+            "none": "library calls"}.get(mode, "library calls (depending on the externals setting)")
+    return f"({what} and calls through std::function / function pointers are not recorded)"
 
 
 def _ordered(g: Graph, nid: str) -> list[Edge]:
@@ -95,12 +130,14 @@ def cmd_find(g: Graph, args, out) -> int:
     names = Names(g)
     pat = args.pattern.lower()
     hits = sorted((names(n.id), n) for n in g.nodes.values()
-                  if n.kind in ("function", "lambda", "class", "external", "formula")
+                  if n.kind in ("function", "lambda", "class", "external", "formula", "shader")
                   and pat in names(n.id).lower())
     for disp, n in hits[: args.limit]:
         print(f"{disp}  [{n.kind}] {_loc(n)}", file=out)
     if len(hits) > args.limit:
         print(f"... {len(hits) - args.limit} more", file=out)
+    if not hits:
+        print(f"no matches for '{args.pattern}'", file=out)
     return 0 if hits else 1
 
 
@@ -119,8 +156,22 @@ def cmd_callers(g: Graph, args, out) -> int:
     runs = g.in_edges(n.id, ["dispatches"])
     for e in sorted(runs, key=lambda e: names(e.src)):
         print(f"  <- {names(e.src)}  [via registry {e.attrs.get('via', '?')}, inferred]", file=out)
-    if not edges and not runs:
-        print("  (no callers in the project)", file=out)
+    # a shader (or its stage's main) is "called" by the C++ that loads it
+    shader = _shader_of(g, n)
+    loads = g.in_edges(shader.id, ["loads_shader"]) if shader else []
+    for e in sorted(loads, key=lambda e: names(e.src)):
+        src = g.nodes.get(e.src)
+        where = ", ".join(site_where(src.file if src else None, s) for s in e.sites)
+        print(f"  <- loaded by {names(e.src)}  {where}", file=out)
+    incl = g.in_edges(shader.id, ["includes"]) if shader else []
+    for e in sorted(incl, key=lambda e: names(e.src)):
+        print(f"  <- included by {names(e.src)}", file=out)
+    if not edges and not runs and not loads and not incl:
+        if shader is not None:
+            print(f"  (no C++ .spv literal loading {names(shader.id)} and no shader including it was found; "
+                  "a path built at run time is not seen)", file=out)
+        else:
+            print("  (no callers in the project)", file=out)
         return 1
     return 0
 
@@ -138,10 +189,12 @@ def cmd_callees(g: Graph, args, out) -> int:
         print(f"  {i}. {names(e.dst)}{tag}{ext}  {_sites(e)}", file=out)
     for e in runs:
         print(f"  ~ {names(e.dst)}  [via registry {e.attrs.get('via', '?')}, inferred: may run]", file=out)
+    note = None if g.meta.get("externals") == "all" else _externals_note(g)
     if not calls and not runs:
-        print("  (calls nothing)", file=out)
-        return 1
-    return 0
+        print("  (calls nothing that was recorded)" if note else "  (calls nothing)", file=out)
+    if note and (runs or not calls):
+        print(f"  {note}", file=out)
+    return 0 if calls or runs else 1
 
 
 def _dispatched(g: Graph, nid: str) -> list[Edge]:
@@ -230,25 +283,31 @@ def cmd_flow(g: Graph, args, out) -> int:
     names = Names(g)
     print(f"{names(n.id)}  {_loc(n)}", file=out)
     seen = {n.id}
+    # getters / accessors are left out like in the notes and the viewer
+    trivial = Diagrams(g, {}).is_trivial
 
     def walk(nid: str, depth: int) -> None:
-        hidden = 0
+        ext = getters = 0
         pad = "  " * depth
         for i, e in enumerate(_ordered(g, nid), 1):
             dst = g.nodes.get(e.dst)
             if dst is not None and dst.kind == "external" and args.no_external:
-                hidden += 1
+                ext += 1
+                continue
+            if not args.getters and trivial(e.dst):
+                getters += 1
                 continue
             tag = " [lambda]" if e.relation == "defines_lambda" else ""
             again = e.dst in seen
             more = " (see above)" if again and _ordered(g, e.dst) else ""
-            print(f"{pad}{i}. {names(e.dst)}{tag}  {_sites(e)}{more}", file=out)
+            print(f"{pad}{i}. {names(e.dst)}{tag}  {_sites(e, fold=True)}{more}", file=out)
             if not again and depth < args.depth:
                 seen.add(e.dst)
                 walk(e.dst, depth + 1)
-        if hidden:
-            print(f"{pad}({hidden} external call{'s' if hidden > 1 else ''} not shown; numbers keep the call order)",
-                  file=out)
+        if ext or getters:
+            parts = ([f"{getters} getter call{'s' if getters > 1 else ''} (--getters)"] if getters else []) + \
+                    ([f"{ext} external call{'s' if ext > 1 else ''}"] if ext else [])
+            print(f"{pad}({', '.join(parts)} not shown; numbers keep the call order)", file=out)
         for e in _dispatched(g, nid):
             again = e.dst in seen
             print(f"{pad}~ {names(e.dst)}  [via registry, inferred]{' (see above)' if again else ''}", file=out)
@@ -410,6 +469,12 @@ def cmd_math(g: Graph, args, out) -> int:
         return 1  # an empty answer, like find / callers / path
     for f in formulas:
         print(f"{names(f.id)}: {f.attrs.get('title', '')}  ({f.attrs.get('defined_at', '?')})", file=out)
+        for line in (f.attrs.get("latex") or "").splitlines():
+            print(f"  $ {line}", file=out)
+        code = f.attrs.get("var_code") or {}
+        for sym, meaning in (f.attrs.get("vars") or {}).items():
+            c = f" = {code[sym]}" if sym in code else ""
+            print(f"  {sym}{c}: {meaning}", file=out)
         impl = [names(e.src) for e in g.in_edges(f.id, ["implements"])]
         uses = [names(e.src) for e in g.in_edges(f.id, ["uses_formula"])]
         print(f"  implemented by: {', '.join(sorted(impl)) or '(unattached)'}", file=out)
@@ -520,6 +585,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("name")
     s.add_argument("--depth", type=int, default=3)
     s.add_argument("--no-external", action="store_true")
+    s.add_argument("--getters", action="store_true",
+                   help="also list getters / accessors (call nothing, a few lines long); hidden by default")
     s.set_defaults(fn=cmd_flow)
     s = sub.add_parser("impact", help="transitive callers of NAME")
     s.add_argument("name")

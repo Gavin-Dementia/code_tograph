@@ -4,13 +4,15 @@ Syntax, in ``//`` or ``/* */`` comments of C++ and GLSL sources::
 
     // @math[fresnel-schlick] Fresnel (Schlick):
     //   F = F_0 + (1 - F_0)(1 - \\cos\\theta)^5
-    // @math-var F_0: reflectance at normal incidence
+    // @math-var F_0 = F0: reflectance at normal incidence
     vec3 fresnelSchlick(float cosTheta, vec3 F0) { ... }
 
     return fresnelSchlick(...); // @math-ref[fresnel-schlick]
 
 A definition is the tag line plus the following comment lines indented
-deeper than it (the LaTeX), and ``@math-var`` lines. LaTeX may also follow
+deeper than it (the LaTeX), and ``@math-var <symbol>[ = <code name>]: <meaning>``
+lines (the code name is the variable / parameter / function holding the
+symbol's value, shown next to the symbol). LaTeX may also follow
 the title's colon on the tag line. A tag attaches to the function that
 starts on the first code line after its comment, else to the innermost
 function containing it.
@@ -27,6 +29,8 @@ from .model import Edge, Graph, Node
 _DEF_RE = re.compile(r"@math\[([A-Za-z0-9_.-]+)\]\s*(.*)$")
 _REF_RE = re.compile(r"@math-ref\[([A-Za-z0-9_.-]+)\]")
 _VAR_RE = re.compile(r"@math-var\s+(.+?):\s*(.*)$")
+# "<symbol> = <code name>": the code name is an identifier, member access or call path
+_VAR_CODE_RE = re.compile(r"^(.+?)\s+=\s+([A-Za-z_][\w.:]*(?:\(\))?)$")
 
 # kinds that can own a tag, and the languages whose files are scanned
 ATTACHABLE = ("function", "lambda")
@@ -42,6 +46,7 @@ class MathTag:
     title: str = ""
     latex: str = ""
     vars: dict[str, str] = field(default_factory=dict)
+    var_code: dict[str, str] = field(default_factory=dict)  # symbol -> name in the code
     block_end: int = 0  # last line of the comment holding the tag
 
 
@@ -149,7 +154,12 @@ def parse_tags(src: str, file: str) -> tuple[list[MathTag], list[str]]:
                 break
             vm = _VAR_RE.search(t)
             if vm and stripped.startswith("@math-var"):
-                tag.vars[vm.group(1).strip()] = vm.group(2).strip()
+                sym = vm.group(1).strip()
+                cm = _VAR_CODE_RE.match(sym)
+                if cm:
+                    sym = cm.group(1).strip()
+                    tag.var_code[sym] = cm.group(2)
+                tag.vars[sym] = vm.group(2).strip()
                 in_latex = False
             elif in_latex and stripped and _indent(t) > base:
                 cont.append(t.rstrip())
@@ -222,7 +232,7 @@ def apply_math_tags(g: Graph, root: Path | str, files: list[str] | None = None) 
     for slug, t in defs.items():
         g.add_node(Node(f"math:{slug}", "formula", t.title, t.file, t.line, t.end_line,
                         attrs={"title": t.title, "latex": t.latex, "defined_at": f"{t.file}:{t.line}",
-                               "vars": t.vars}))
+                               "vars": t.vars, **({"var_code": t.var_code} if t.var_code else {})}))
         report.formulas += 1
         if not t.latex:
             report.warnings.append(f"{t.file}:{t.line}: @math[{slug}] has no formula text")

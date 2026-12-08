@@ -20,7 +20,7 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from .model import Edge, Graph, Node
+from .model import Edge, Graph, Node, site_where
 
 STAGES = {
     ".vert": "vert", ".frag": "frag", ".comp": "comp", ".geom": "geom", ".tesc": "tesc",
@@ -295,5 +295,6 @@ def link_shader_loads(g: Graph) -> list[tuple[str, str]]:
             g.add_edge(Edge(e.src, "loads_shader", hits[0], e.sites, attrs={"spv": literal}))
         else:
             src = g.nodes.get(e.src)
-            unmapped.append((literal, f"{src.file if src else '?'}:{e.sites[0] if e.sites else '?'}"))
+            unmapped.append((literal, site_where(src.file if src else None, e.sites[0]) if e.sites
+                             else f"{src.file if src else '?'}:?"))
     return sorted(unmapped)

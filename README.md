@@ -19,6 +19,9 @@ can read as a map of the code, and that Claude Code can query:
   its calls in order (getters left out), class and shader notes have an
   overview diagram, and `overview/` holds Obsidian Canvas boards of the call
   tree, the lambdas each function registers, and the C++ -> shader links;
+- **registry dispatch**: callables registered now and run later (render-graph
+  passes, event handlers) can be linked to the functions that run them with a
+  `[[dispatch]]` rule; those edges are marked as inferred everywhere;
 - **formulas**: `// @math[...]` comments become LaTeX notes linked both ways
   to the functions that implement them;
 - **your notes survive**: anything you write below a marker in a generated
@@ -64,10 +67,12 @@ local copy of the marketplace, which is only refreshed by
 
 The installed version is the `code-tograph==x.y.z` pin at the top of the
 skill (and the version folder under `~/.claude/plugins/cache/`). A project's
-`.code_tograph.toml` can say `requires = ">=0.2.1"`: an older plugin then
-stops with "these settings need code_tograph >= 0.2.1" and these steps,
-instead of failing on a setting it does not know. (Without `requires`, an
-older version ignores unknown settings with a warning.)
+`.code_tograph.toml` is shared by everyone on the project, so from 0.2.1 on
+a setting the installed version does not know is ignored with a warning, and
+`requires = ">=x.y.z"` makes an older version stop with "these settings need
+code_tograph >= x.y.z" plus these steps. Versions up to 0.2.0 reject any
+setting they do not know (including `requires` and `[[dispatch]]`) with
+"unknown keys": the fix is the same update.
 
 Then, in your project: `/code-tograph init` (finds a usable build directory
 and suggests settings), `/code-tograph build`, `/code-tograph overview`,
@@ -140,7 +145,7 @@ code_tograph.html                        interactive call-flow viewer (open in a
 overview/Call flow.canvas                call tree from main (or the biggest entry point)
 overview/Lambdas by owner.canvas         lambdas registered per function, and shaders they reach
 overview/Shaders.canvas                  C++ loaders -> shaders -> includes
-index.md                                 entry points, classes, source commit
+index.md                                 viewer link, counts, entry points, never-called functions, classes, source commit
 graph.json                               the whole graph, for queries
 ```
 
@@ -191,10 +196,10 @@ If a function disappears but its note has your text, the note moves to
 | Command | Answers |
 |---|---|
 | `overview` | entry points, most-called functions, coordinators, classes, shaders |
-| `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites |
+| `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites; `callers` of a shader (`mesh.frag`, `shaders/mesh.frag`, `mesh.frag.spv` or `mesh.frag::main`) lists the C++ that loads it and the shaders that include it |
 | `members <Class>` | a class's methods with caller counts |
 | `path <a> <b>` | shortest call chains from a to b; a hop marked `defines lambda` is where a lambda is created, not run, and the chains it actually runs through follow (`--calls-only` for just those) |
-| `flow <fn> --depth N` | ordered callee tree (`--no-external` notes what it hides) |
+| `flow <fn> --depth N` | ordered callee tree; getters are hidden like in the notes (`--getters` lists them), `--no-external` hides library calls, and a line says what was hidden |
 | `impact <fn>` | transitive callers: what a change can affect (plus, for a `[[dispatch]]` registrar / dispatcher, the callables registered through it / run by it) |
 | `unused` | never-called functions: possibly unused vs called implicitly (operators, constructors) |
 | `find <text>`, `math` | search; formulas |
@@ -208,7 +213,12 @@ Names: `Class::method`, `Class.method(int)` for one overload,
 `Class::get() const` for the const one of an accessor pair,
 `Class::fn/addPass(Name)` for a lambda, `mesh.frag::main` for a shader stage.
 Call numbers are the same everywhere (CLI, notes, viewer); filtering never
-renumbers, it says how many calls it hid.
+renumbers, it says how many calls it hid. Calls are numbered in evaluation
+order (arguments before the call that receives them), so line numbers in a
+list are not always increasing: a call spread over several lines comes
+after the calls in its arguments. A call site in another file than the function (a
+default argument declared in a header) is written `path:line` instead of
+`L<line>`.
 
 `code-tograph serve` serves the vault on 127.0.0.1 for browser tools that
 cannot open `file://` pages.
@@ -218,15 +228,21 @@ cannot open `file://` pages.
 ```glsl
 // @math[fresnel-schlick] Fresnel (Schlick):
 //   F = F_0 + (1 - F_0)(1 - \cos\theta)^5
-// @math-var F_0: reflectance at normal incidence (F0)
+// @math-var F_0 = F0: reflectance at normal incidence
+// @math-var \cos\theta = cosTheta: dot(H, V)
 vec3 fresnelSchlick(float cosTheta, vec3 F0) { ... }
 
     color *= fresnelSchlick(c, F0); // @math-ref[fresnel-schlick]
 ```
 
 A definition attaches to the function right below it (or around it); the
-LaTeX is the indented comment lines after the tag. Works in C++ and GLSL,
-in `//` and `/* */` comments. `/code-tograph math draft <file>` asks Claude
+LaTeX is the indented comment lines after the tag. `@math-var <symbol> =
+<code name>: <meaning>` maps a symbol to the variable or function holding
+it (`= <code name>` is optional). Works in C++ and GLSL, in `//` and `/* */`
+comments. The formula shows up where the code is: a folded `[!math]`
+callout with the LaTeX and the symbols in each implementing / using
+function's note, the LaTeX source in the viewer's side panel and box
+tooltip, and `math` in the CLI. `/code-tograph math draft <file>` asks Claude
 to propose tags for a file as a diff you accept or edit.
 
 ## Regenerate after every build (CMake)

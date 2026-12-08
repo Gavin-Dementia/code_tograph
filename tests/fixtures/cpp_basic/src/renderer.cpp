@@ -32,3 +32,5 @@ void traceFrame(const RtFunctions& fns) {
 const char* shaderPath(int i) {
     return i == 0 ? "shaders/compiled/mesh.frag.spv" : "shaders/compiled/missing.vert.spv";
 }
+
+const char* vertexShader(const char* path) { return path; }

@@ -255,6 +255,18 @@ class _Walker:
         rel, ok = self._classify(f.name)
         return rel if ok else None
 
+    def site(self, c, owner: str) -> int | str:
+        """Where ``c`` is, for an edge from ``owner``: the line, or
+        ``path:line`` when it is not in the owner's file (a default argument
+        from a header, a macro defined elsewhere)."""
+        loc = c.location
+        o = self.g.nodes.get(owner)
+        if loc.file is None or o is None or not o.file:
+            return loc.line
+        rel, _ = self._classify(loc.file.name)
+        rel = rel or loc.file.name.replace("\\", "/")
+        return loc.line if rel == o.file else f"{rel}:{loc.line}"
+
     def any_file(self, cursor) -> str | None:
         f = cursor.location.file
         return None if f is None else f.name.replace("\\", "/")
@@ -339,7 +351,7 @@ class _Walker:
             text = _literal_text(c.spelling)
             if text.lower().endswith(".spv"):
                 # resolved to a shader node by glsl_extract.link_shader_loads
-                self.g.add_edge(Edge(owner, "loads_shader", f"spv:{text}", [c.location.line]))
+                self.g.add_edge(Edge(owner, "loads_shader", f"spv:{text}", [self.site(c, owner)]))
             return
         if k == K.CALL_EXPR:
             self.call(c, owner)
@@ -432,7 +444,7 @@ class _Walker:
             lid = self._lambda_at.get((loc.file.name if loc.file else "", loc.line, loc.column))
             if lid is not None:
                 end = c.extent.end
-                self.g.add_edge(Edge(owner, "calls", lid, [c.location.line],
+                self.g.add_edge(Edge(owner, "calls", lid, [self.site(c, owner)],
                                      attrs={"pos": [end.line, end.column]}))
             return  # closure defined elsewhere: not resolvable to a node
         lib = self.ci.conf.lib
@@ -466,7 +478,7 @@ class _Walker:
         # Order key = end of the call expression: object expression and
         # arguments are evaluated before the call, so a.f(b()) -> a, b, f.
         end = c.extent.end
-        self.g.add_edge(Edge(owner, "calls", target, [c.location.line],
+        self.g.add_edge(Edge(owner, "calls", target, [self.site(c, owner)],
                              attrs={"pos": [end.line, end.column]}))
 
     def pfn_call(self, c, owner: str, r) -> None:
@@ -481,7 +493,7 @@ class _Walker:
         self.g.add_node(Node(target, "external", name,
                              attrs={"qualified": name, "origin": "vulkan", "via": f"PFN_{name}"}))
         end = c.extent.end
-        self.g.add_edge(Edge(owner, "calls", target, [c.location.line],
+        self.g.add_edge(Edge(owner, "calls", target, [self.site(c, owner)],
                              attrs={"pos": [end.line, end.column]}))
 
     def origin(self, r) -> str:

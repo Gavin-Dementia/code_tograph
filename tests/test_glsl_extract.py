@@ -82,6 +82,10 @@ def test_cpp_loads_shader(cpp_project: Path):
     unmapped = link_shader_loads(cg)
     loads = [(cg.nodes[e.src].name, e.dst, e.sites, e.attrs.get("spv")) for e in cg.edges.values()
              if e.relation == "loads_shader"]
-    assert loads == [("shaderPath", "shader:shaders/mesh.frag", [33], "shaders/compiled/mesh.frag.spv")]
+    assert sorted(loads) == [
+        ("shaderPath", "shader:shaders/mesh.frag", [33], "shaders/compiled/mesh.frag.spv"),
+        # a default argument from the header: the site keeps its own file
+        ("vertexShader", "shader:shaders/quad.vert", ["src/renderer.h:24"], "shaders/compiled/quad.vert.spv"),
+    ]
     assert unmapped == [("shaders/compiled/missing.vert.spv", "src/renderer.cpp:33")]
     assert not any(i.startswith("spv:") for i in cg.nodes)

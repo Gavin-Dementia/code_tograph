@@ -19,3 +19,6 @@ public:
 private:
     Buffer buffer_;
 };
+
+// default argument declared in the header: its .spv literal is at renderer.h
+const char* vertexShader(const char* path = "shaders/compiled/quad.vert.spv");

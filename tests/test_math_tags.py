@@ -106,3 +106,16 @@ def test_duplicate_slug_is_an_error_with_both_locations(tmp_path: Path):
 def test_unterminated_block_comment_does_not_crash():
     tags, errors = parse_tags("/* @math[a] A: x = 1\nvoid f(){}\n", "f.cpp")
     assert [t.slug for t in tags] == ["a"]
+
+
+def test_math_var_code_names():
+    src = ("// @math[f] Fresnel:\n//   F = F_0 + (1 - F_0)x\n"
+           "// @math-var F_0 = F0: reflectance at normal incidence\n"
+           "// @math-var n\\cdot h = NdotH: clamped cosine\n"
+           "// @math-var G_1 = geometrySchlickGGX: one direction\n"
+           "// @math-var a = b + c: not a code name, kept as the symbol\n"
+           "vec3 f(vec3 F0) { return F0; }\n")
+    (t,), _ = parse_tags(src, "a.glsl")
+    assert t.var_code == {"F_0": "F0", "n\\cdot h": "NdotH", "G_1": "geometrySchlickGGX"}
+    assert t.vars["F_0"] == "reflectance at normal incidence"
+    assert "a = b + c" in t.vars

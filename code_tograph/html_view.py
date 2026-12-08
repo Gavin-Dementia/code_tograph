@@ -84,6 +84,15 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
     classes = sorted((ix[nid] for nid in ids if g.nodes[nid].kind == "class"), key=lambda i: labels[i].lower())
     shaders = sorted((ix[nid] for nid in ids if g.nodes[nid].kind == "shader"), key=lambda i: labels[i].lower())
     start = diag.entry_point()
+    # formulas: LaTeX source and [symbol, code name, meaning] rows, shown as
+    # text in the side panel and the box tooltip (no TeX renderer bundled)
+    math = {}
+    for nid in ids:
+        f = g.nodes[nid]
+        if f.kind == "formula":
+            code = f.attrs.get("var_code") or {}
+            math[ix[nid]] = [f.attrs.get("latex") or "",
+                             [[k, code.get(k, ""), v] for k, v in (f.attrs.get("vars") or {}).items()]]
     return {
         "root": str(g.meta.get("project_root", "")).replace("\\", "/").rstrip("/"),
         "commit": g.meta.get("source_commit") or "",
@@ -91,6 +100,7 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
         "nodes": nodes, "R": R, "L": L,
         "entries": entries, "never": never, "classes": classes, "shaders": shaders,
         "start": ix.get(start) if start else None,
+        "math": math,
     }
 
 

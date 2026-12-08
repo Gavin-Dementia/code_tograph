@@ -163,3 +163,61 @@ def test_status_tracks_source_files_not_the_work_tree(cpp_project, tmp_path):
     (cpp_project / "shaders" / "extra.frag").write_text("void main() {}\n", encoding="utf-8")
     out = status()
     assert "stale:" in out and "changed: src/context.h" in out and "new shader: shaders/extra.frag" in out
+
+
+@pytest.fixture
+def glsl_vault(cpp_project: Path, tmp_path: Path) -> Path:
+    v = tmp_path / "gv"
+    assert cli(["--build-dir", str(cpp_project / "build"), "--root", str(cpp_project), "--vault", str(v),
+                "-j", "1", "--glsl", str(cpp_project / "shaders")]) == 0
+    return v
+
+
+def test_callers_of_a_shader_lists_its_cpp_loaders(capsys, glsl_vault: Path):
+    for name in ("mesh.frag", "shaders/mesh.frag", "mesh.frag.spv", "mesh.frag::main"):
+        rc, out = _q(capsys, glsl_vault, "callers", name)
+        assert rc == 0, (name, out)
+        assert "<- loaded by shaderPath  src/renderer.cpp:33" in out, (name, out)
+    # a site outside the loader's own file is shown with its file
+    rc, out = _q(capsys, glsl_vault, "callers", "quad.vert")
+    assert "<- loaded by vertexShader  src/renderer.h:24" in out
+    rc, out = _q(capsys, glsl_vault, "callers", "lighting.glsl")
+    assert rc == 0 and "<- included by" in out and "mesh.frag" in out
+    rc, out = _q(capsys, glsl_vault, "callers", "cull.comp")
+    assert rc == 1 and "no C++ .spv literal loading" in out
+
+
+def test_find_lists_shaders_and_says_when_nothing_matches(capsys, glsl_vault: Path):
+    rc, out = _q(capsys, glsl_vault, "find", "mesh.fr")
+    assert rc == 0 and "mesh.frag  [shader] shaders/mesh.frag:1" in out
+    rc, out = _q(capsys, glsl_vault, "find", "zzz_nothing")
+    assert rc == 1 and "no matches for 'zzz_nothing'" in out
+
+
+def test_vault_note_shows_a_site_in_another_file(glsl_vault: Path):
+    note = next(glsl_vault.rglob("vertexShader.md")).read_text(encoding="utf-8")
+    assert "loads [[" in note and "src/renderer.h:24" in note
+
+
+def test_flow_hides_getters_unless_asked(capsys, vault: Path):
+    rc, out = _q(capsys, vault, "flow", "VulkanContext::buildAll")
+    assert rc == 0
+    assert "VulkanContext::rt" not in out and "RenderSettings::samples" not in out
+    assert "4. RayTracingResources::buildBlas" in out  # numbers keep the call order
+    assert "3 getter calls (--getters) not shown" in out
+    rc, out = _q(capsys, vault, "flow", "VulkanContext::buildAll", "--getters")
+    assert "1. VulkanContext::rt" in out and "getter" not in out
+
+
+def test_flow_folds_long_site_lists():
+    from code_tograph.model import Edge
+    from code_tograph.query import _sites
+    e = Edge("a", "calls", "b", list(range(10, 30)))
+    assert _sites(e, fold=True) == "L10, L11, … (+18)"
+    assert _sites(Edge("a", "calls", "b", [1, 2, 3]), fold=True) == "L1, L2, L3"
+
+
+def test_callees_says_what_is_not_recorded(capsys, vault: Path):
+    rc, out = _q(capsys, vault, "callees", "shaderPath")
+    assert rc == 1 and "calls nothing that was recorded" in out
+    assert "calls into std and other non-Vulkan libraries" in out

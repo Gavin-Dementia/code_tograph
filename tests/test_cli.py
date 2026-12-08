@@ -18,7 +18,7 @@ def test_cli_end_to_end(cpp_project: Path, tmp_path: Path, capsys):
     assert "1 formulas" in out
     formula = (vault / "formulas/double.md").read_text(encoding="utf-8")
     assert "$$\ny = 2x\n$$" in formula and "[[twice]]" in formula
-    assert "- implements [[double]]" in (vault / "code/cpp/_free/twice.md").read_text(encoding="utf-8")
+    assert "> [!math]- implements [[double|Doubling]]" in (vault / "code/cpp/_free/twice.md").read_text(encoding="utf-8")
     g = Graph.from_json((vault / "graph.json").read_text(encoding="utf-8"))
     assert g.meta["project_root"] == cpp_project.resolve().as_posix()
 
@@ -98,7 +98,7 @@ def test_cli_without_glsl_drops_spv_placeholders(cpp_project: Path, tmp_path: Pa
                  "--vault", str(vault), "-j", "1"]) == 0
     g = Graph.from_json((vault / "graph.json").read_text(encoding="utf-8"))
     assert not [e for e in g.edges.values() if e.dst.startswith("spv:")]
-    assert "2 .spv references not linked (no --glsl)" in capsys.readouterr().err
+    assert "3 .spv references not linked (no --glsl)" in capsys.readouterr().err
 
 
 def test_cli_diagram_switches(cpp_project: Path, tmp_path: Path, capsys, monkeypatch):
