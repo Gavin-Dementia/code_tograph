@@ -27,7 +27,9 @@ can read as a map of the code, and that Claude Code can query:
   double-click to follow a call; **Modules** (or `M`) shows the same view
   for modules, with call counts, and a module's panel lists its functions;
   changed functions are red, the paths to them open by themselves, and
-  **Next change** (`N`) steps through them; **Legend** explains the colours;
+  **Next change** (`N`) steps through them; **Changes: on/off** (`C`) turns
+  the highlighting off (remembered until the next change record);
+  **Colour key** shows a movable panel explaining the colours;
   both side panels can be dragged wider;
   the page only lays out what is on screen,
   so an idle page uses no CPU;

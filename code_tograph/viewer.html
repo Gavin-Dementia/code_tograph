@@ -59,8 +59,10 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
 .item.chgd { color: var(--chg); }
 .item.chgd.sel { color: #fff; }
 #info li.chgd { color: var(--chg); }
-#nextchg { border-color: var(--chg); color: var(--chg); }
-#nextchg:hover { background: rgba(255, 85, 85, .12); }
+#nextchg, #chgbtn.on { border-color: var(--chg); color: var(--chg); }
+#nextchg:hover, #chgbtn.on:hover { background: rgba(255, 85, 85, .12); }
+#chgbtn { color: var(--muted); }
+#keybtn.on { border-color: var(--accent); color: var(--accent2); }
 .item .chg { color: var(--chg); font-weight: 700; margin-right: 4px; }
 .nd.cycle text { fill: var(--muted); font-style: italic; }
 .tg circle { fill: var(--bg); stroke: var(--faint); }
@@ -73,14 +75,19 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
 #legend { color: var(--muted); font-size: 12px; }
 #legend svg { vertical-align: middle; margin-right: 4px; }
 .sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
-#key { position: absolute; left: 10px; bottom: 10px; z-index: 2; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px;
-  padding: 8px 12px 10px; font-size: 12px; color: var(--text); max-width: 300px; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+#key { position: absolute; right: 10px; bottom: 10px; z-index: 2; background: var(--bg2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0 12px 10px; font-size: 12px; color: var(--text); max-width: 300px; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
 #key h4 { margin: 6px 0 3px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-#key h4:first-child { margin-top: 0; }
+#key .khead { display: flex; align-items: center; gap: 6px; margin: 0 -12px 6px; padding: 5px 10px; cursor: move;
+  border-bottom: 1px solid var(--border); font-weight: 600; user-select: none; }
+#key .khead .grip { color: var(--faint); letter-spacing: -2px; }
+#key .khead .x { margin-left: auto; cursor: pointer; color: var(--muted); font-size: 15px; line-height: 1; padding: 0 2px; }
+#key .khead .x:hover { color: var(--text); }
+#key.nochg .chgonly { display: none; }
 #key .row { display: flex; align-items: center; gap: 8px; line-height: 20px; }
 #key .sw { width: 26px; height: 14px; border-radius: 4px; border: 2px solid; box-sizing: border-box; flex: none; background: var(--bg2); }
 #key svg { flex: none; }
-#key .x { position: absolute; top: 4px; right: 8px; cursor: pointer; color: var(--muted); }
+
 #info { background: var(--bg2); overflow: auto; padding: 14px 16px 30px; }
 #info h2 { font-size: 16px; margin: 0 0 6px; word-break: break-word; }
 #info pre.tex { background: var(--bg3); padding: 6px 8px; border-radius: 4px; font-size: 12px; white-space: pre-wrap; word-break: break-word; margin: 6px 0; }
@@ -111,24 +118,24 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
     <div id="bar">
       <button id="back" title="Back to the previous view (also the browser's back, Alt+Left)">&larr; Back</button>
       <button id="mods" title="Module view: folders and which folder calls which (key M)">Modules</button>
+      <button id="chgbtn" hidden title="Highlight what changed (key C); turned off, nothing is red"></button>
       <button id="nextchg" hidden title="Show the next changed function with its callers and callees (key N)"></button>
       <span class="sep"></span>
       <button id="exp" title="Open one more level of every box on screen">Open +1 level</button>
       <button id="col" title="Close everything except the first level">Close all</button>
       <button id="fit" title="Zoom to fit the screen (key F)">Fit</button>
       <span class="sep"></span>
-      <label class="tog" title="Keep paths to changed functions open (red + marks the boxes with changes further in)"><input type="checkbox" id="chgopen" checked>Open paths to changes</label>
       <label class="tog" title="Show small functions that call nothing (getters, setters)"><input type="checkbox" id="triv">Show getters</label>
       <label class="tog" title="Show calls into code outside the project (std, Vulkan, GLFW, ...)"><input type="checkbox" id="ext" checked>Show library calls</label>
       <span class="sep"></span>
-      <button id="keybtn" title="What the colours and lines mean">Legend</button>
+      <button id="keybtn" title="Show / hide the colour key: what the colours, lines and labels mean">Colour key</button>
       <button id="theme" title="Light / dark theme">Light</button>
       <span id="legend" hidden title="Not resolved by the compiler: a [[dispatch]] rule in .code_tograph.toml says this function runs callables registered elsewhere"><svg width="28" height="8"><path class="ed inf" d="M1,4 H27"/></svg>may run (via registry, inferred)</span>
       <span id="status"></span>
     </div>
     <svg id="svg"><g id="vp"></g></svg>
     <div id="key" hidden>
-      <span class="x" id="keyx" title="Hide (the Legend button shows it again)">&times;</span>
+      <div class="khead" id="khead" title="Drag to move"><span class="grip">&#8942;&#8942;</span>Colour key<span class="x" id="keyx" title="Hide (the Colour key button shows it again)">&times;</span></div>
       <h4>Boxes</h4>
       <div class="row"><span class="sw" style="border-color:var(--fn)"></span>function / method</div>
       <div class="row"><span class="sw" style="border-color:var(--lambda)"></span>lambda</div>
@@ -138,9 +145,9 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
       <div class="row"><span class="sw" style="border-color:var(--mod)"></span>module (folder)</div>
       <div class="row"><span class="sw" style="border-color:var(--ext)"></span>library / outside the project</div>
       <div class="row"><span class="sw" style="background:var(--accent);border-color:var(--accent)"></span>the function in focus</div>
-      <h4>Changes <span id="keybase" style="text-transform:none;letter-spacing:0"></span></h4>
-      <div class="row"><span class="sw" style="border-color:var(--chg);background:rgba(255,85,85,.16)"></span>added or modified</div>
-      <div class="row"><svg width="26" height="18"><circle cx="13" cy="9" r="8" fill="rgba(255,85,85,.25)" stroke="var(--chg)"/><text x="13" y="13" text-anchor="middle" fill="var(--chg)" font-size="12" font-weight="700">+</text></svg>changes further in: click to open</div>
+      <h4 class="chgonly">Changes <span id="keybase" style="text-transform:none;letter-spacing:0"></span></h4>
+      <div class="row chgonly"><span class="sw" style="border-color:var(--chg);background:rgba(255,85,85,.16)"></span>added or modified</div>
+      <div class="row chgonly"><svg width="26" height="18"><circle cx="13" cy="9" r="8" fill="rgba(255,85,85,.25)" stroke="var(--chg)"/><text x="13" y="13" text-anchor="middle" fill="var(--chg)" font-size="12" font-weight="700">+</text></svg>changes further in: click to open</div>
       <h4>Lines</h4>
       <div class="row"><svg width="26" height="10"><path class="ed" d="M1,5 H25"/></svg>calls (right: what it calls, left: who calls it)</div>
       <div class="row"><svg width="26" height="10"><path class="ed dash" d="M1,5 H25"/></svg>loads shader, includes, implements, member</div>
@@ -176,7 +183,7 @@ const MAXK = 30, ROW = 38, H = 28, GAP = 64;
 const MAX_BOXES = 600;   // per view: keeps drawing cheap however far it is expanded
 let budget = 0, capped = false;
 
-const st = { root: null, sel: null, open: new Set(), closed: new Set(), all: new Set(), triv: false, ext: true, depth: 0, chgOpen: true };
+const st = { root: null, sel: null, open: new Set(), closed: new Set(), all: new Set(), triv: false, ext: true, depth: 0 };
 const AUTO_DEPTH = 6;   // "open paths to changes" opens at most this deep
 const byNote = new Map();
 N.forEach((n, i) => { if (n[NOTE]) byNote.set(n[NOTE], i); });
@@ -209,7 +216,7 @@ function kids(i, side) {
 
 // a box on a path to a change is opened by itself (unless closed by hand)
 function autoOpen(i, side, key, depth) {
-  return st.chgOpen && depth > 0 && depth < AUTO_DEPTH && !st.closed.has(key) && (side === "R" ? DOWN : UP).has(i) && budget > MAXK;
+  return depth > 0 && depth < AUTO_DEPTH && !st.closed.has(key) && (side === "R" ? DOWN : UP).has(i) && budget > MAXK;
 }
 function build(i, side, key, path, depth) {
   const k = kids(i, side);
@@ -406,7 +413,6 @@ $("col").onclick = () => {
   for (const t of trees) (function cl(n) { if (n.depth > 0 && n.open) st.closed.add(n.key); n.kids.forEach(cl); })(t);
   st.open.clear(); st.all.clear(); draw(); fit();
 };
-$("chgopen").onchange = e => { st.chgOpen = e.target.checked; st.closed.clear(); draw(); fit(); };
 $("triv").onchange = e => { st.triv = e.target.checked; draw(); };
 $("ext").onchange = e => { st.ext = e.target.checked; draw(); };
 $("theme").onclick = () => {
@@ -419,16 +425,18 @@ document.addEventListener("keydown", e => {
   if (e.key === "f" || e.key === "F") fit();
   if ((e.key === "m" || e.key === "M") && !$("mods").disabled) $("mods").onclick();
   if ((e.key === "n" || e.key === "N") && !$("nextchg").hidden) $("nextchg").onclick();
+  if ((e.key === "c" || e.key === "C") && !$("chgbtn").hidden) $("chgbtn").onclick();
   if (e.key === "/") { e.preventDefault(); $("q").focus(); }
 });
 
 // ---- side panels ----
-const CHG = D.changes || {};   // node index -> "a" (added) | "m" (modified) since D.changeBase
-const MCHG = D.modChanges || {};   // module index -> "3 modified", "2 changed (1 added, 1 removed)"
+const CHG_ALL = D.changes || {};   // node index -> "a" (added) | "m" (modified) since D.changeBase
+const MCHG_ALL = D.modChanges || {};   // module index -> "3 modified", "2 changed (1 added, 1 removed)"
+let CHG = CHG_ALL, MCHG = MCHG_ALL;   // empty while highlighting is off
 const MATH = D.math || {};   // formula index -> [LaTeX source, [[symbol, code name, meaning]]]
 // DOWN: boxes with a change somewhere to their right (in what they call);
 // UP: with a change to their left (among their callers). Computed once.
-const SEEDS = Object.keys(CHG).concat(Object.keys(MCHG)).map(Number);
+const SEEDS = Object.keys(CHG_ALL).concat(Object.keys(MCHG_ALL)).map(Number);
 function reach(lists, skip) {
   const out = new Set(), todo = SEEDS.slice();
   while (todo.length) {
@@ -437,8 +445,9 @@ function reach(lists, skip) {
   }
   return out;
 }
-const DOWN = reach(D.L, TREE_SKIP_L), UP = reach(D.R, { n: 1, e: 1, m: 1, f: 1 });
-const CHG_ORDER = Object.keys(CHG).map(Number).sort((a, b) => (N[a][FILE] + N[a][LABEL]).localeCompare(N[b][FILE] + N[b][LABEL]));
+const DOWN_ALL = reach(D.L, TREE_SKIP_L), UP_ALL = reach(D.R, { n: 1, e: 1, m: 1, f: 1 });
+let DOWN = DOWN_ALL, UP = UP_ALL;
+const CHG_ORDER = Object.keys(CHG_ALL).map(Number).sort((a, b) => (N[a][FILE] + N[a][LABEL]).localeCompare(N[b][FILE] + N[b][LABEL]));
 function mathHtml(j) {
   const m = MATH[j];
   if (!m) return "";
@@ -494,7 +503,7 @@ function list() {
   if (!q) {
     const sec = (title, ids) => { if (ids.length) out.push(`<div class="grp">${title}</div>` + ids.map(i => itemHtml(i)).join("")); };
     const chg = Object.keys(CHG).map(Number);
-    if (chg.length || (D.removed || []).length)
+    if (chg.length || (CHG === CHG_ALL && (D.removed || []).length))
       out.push(`<div class="grp" title="Since ${esc(D.changeBase || "")}">Changed (${chg.length}${(D.removed || []).length ? `, ${D.removed.length} removed` : ""})</div>` +
         CHG_ORDER.map(i => itemHtml(i, CHG[i])).join("") +
         (D.removed || []).map(([l, f]) => `<div class="item" title="removed (was in ${esc(f)})" style="text-decoration:line-through;opacity:.6">${esc(l)}</div>`).join(""));
@@ -529,7 +538,29 @@ try { if (localStorage.getItem("code_tograph.theme") === "light") $("theme").onc
 $("proj").textContent = (D.root || "") + (D.commit ? " @ " + D.commit : "");
 list();
 // next-change button, legend, resizing
-$("nextchg").hidden = !CHG_ORDER.length;
+// Highlighting changes: on by itself for a change record not seen before,
+// then as the user left it (remembered per record).
+const CHG_ID = "code_tograph.chg:" + (D.root || "") + "|" + (D.changeBase || "") + "|" + CHG_ORDER.join(",");
+function setChanges(on, save) {
+  CHG = on ? CHG_ALL : {}; MCHG = on ? MCHG_ALL : {};
+  DOWN = on ? DOWN_ALL : new Set(); UP = on ? UP_ALL : new Set();
+  $("chgbtn").classList.toggle("on", on);
+  $("chgbtn").textContent = `${on ? "\u25cf" : "\u25cb"} Changes (${CHG_ORDER.length}): ${on ? "on" : "off"}`;
+  $("chgbtn").hidden = !CHG_ORDER.length;
+  $("nextchg").hidden = !on || !CHG_ORDER.length;
+  $("key").classList.toggle("nochg", !on);
+  if (save) try { localStorage.setItem(CHG_ID, on ? "1" : "0"); } catch (_) {}
+}
+$("chgbtn").onclick = () => {
+  setChanges(CHG !== CHG_ALL || !CHG_ORDER.length ? true : false, true);
+  st.closed.clear();
+  if (st.root !== null) { draw(); fit(); info(st.sel ?? st.root); }
+  list();
+};
+let chgOn = !!CHG_ORDER.length;
+try { const v = localStorage.getItem(CHG_ID); if (v !== null) chgOn = v === "1"; } catch (_) {}
+setChanges(chgOn, false);
+list();
 function chgLabel() {
   const k = CHG_ORDER.indexOf(st.root);
   $("nextchg").textContent = `\u25cf Next change ${k >= 0 ? k + 1 : "-"}/${CHG_ORDER.length} \u25b8`;
@@ -539,15 +570,48 @@ $("nextchg").onclick = () => {
   focus(CHG_ORDER[(k + 1) % CHG_ORDER.length]);
 };
 $("keybase").textContent = D.changeBase ? "since " + D.changeBase : "";
-function showKey(on) { $("key").hidden = !on; try { localStorage.setItem("code_tograph.key", on ? "1" : "0"); } catch (_) {} }
+function showKey(on) {
+  $("key").hidden = !on; $("keybtn").classList.toggle("on", on);
+  try { localStorage.setItem("code_tograph.key", on ? "1" : "0"); } catch (_) {}
+}
 $("keybtn").onclick = () => showKey($("key").hidden);
 $("keyx").onclick = () => showKey(false);
-try { $("key").hidden = localStorage.getItem("code_tograph.key") === "0"; } catch (_) { $("key").hidden = false; }
+let keyOn = true;
+try { keyOn = localStorage.getItem("code_tograph.key") !== "0"; } catch (_) {}
+showKey(keyOn);
+// the colour key can be dragged by its title bar; kept inside the graph area
+(function dragKey() {
+  const k = $("key"), head = $("khead");
+  function place(x, y) {
+    const m = $("main").getBoundingClientRect(), r = k.getBoundingClientRect();
+    x = Math.max(0, Math.min(m.width - r.width, x)); y = Math.max(0, Math.min(m.height - r.height, y));
+    Object.assign(k.style, { left: x + "px", top: y + "px", right: "auto", bottom: "auto" });
+    return [x, y];
+  }
+  try { const p = JSON.parse(localStorage.getItem("code_tograph.keypos") || "null"); if (p && !k.hidden) place(p[0], p[1]); } catch (_) {}
+  head.addEventListener("pointerdown", e => {
+    if (e.target.closest(".x")) return;
+    e.preventDefault(); try { head.setPointerCapture(e.pointerId); } catch (_) {}
+    const m = $("main").getBoundingClientRect(), r = k.getBoundingClientRect();
+    const dx = e.clientX - r.left, dy = e.clientY - r.top;
+    let pos = null;
+    const move = ev => { pos = place(ev.clientX - m.left - dx, ev.clientY - m.top - dy); };
+    const up = () => {
+      head.removeEventListener("pointermove", move); head.removeEventListener("pointerup", up);
+      if (pos) try { localStorage.setItem("code_tograph.keypos", JSON.stringify(pos)); } catch (_) {}
+    };
+    head.addEventListener("pointermove", move); head.addEventListener("pointerup", up);
+  });
+  head.addEventListener("dblclick", () => {   // back to the corner
+    Object.assign(k.style, { left: "", top: "", right: "", bottom: "" });
+    try { localStorage.removeItem("code_tograph.keypos"); } catch (_) {}
+  });
+})();
 for (const [id, v, sign] of [["rszL", "--lw", 1], ["rszR", "--rw", -1]]) {
   const h = $(id), app = $("app");
   try { const w = localStorage.getItem("code_tograph" + v); if (w) app.style.setProperty(v, w); } catch (_) {}
   h.addEventListener("pointerdown", e => {
-    e.preventDefault(); h.setPointerCapture(e.pointerId); h.classList.add("on");
+    e.preventDefault(); try { h.setPointerCapture(e.pointerId); } catch (_) {} h.classList.add("on");
     const x0 = e.clientX, w0 = (id === "rszL" ? $("side") : $("info")).getBoundingClientRect().width;
     const move = ev => app.style.setProperty(v, Math.max(160, Math.min(window.innerWidth * 0.6, w0 + sign * (ev.clientX - x0))) + "px");
     const up = () => {
@@ -563,7 +627,7 @@ for (const [id, v, sign] of [["rszL", "--lw", 1], ["rszR", "--rw", -1]]) {
   if (i === null) i = D.start;
   // with a change record: the entry point if changes are reachable from it
   // (paths to them open by themselves), else the first change
-  if (!location.hash && CHG_ORDER.length && (i === null || i === undefined || !DOWN.has(i))) i = CHG_ORDER[0];
+  if (!location.hash && CHG === CHG_ALL && CHG_ORDER.length && (i === null || i === undefined || !DOWN.has(i))) i = CHG_ORDER[0];
   if (i !== null && i !== undefined) focus(i, false);
   else $("info").innerHTML = '<div class="hint">Pick a function on the left.</div>';
 })();
