@@ -51,6 +51,24 @@ On Claude Code older than 2.1.275, add the marketplace first:
 /plugin install code-tograph@code-tograph
 ```
 
+### Updating
+
+`/plugin update` alone does not see a new release: it compares with the
+local copy of the marketplace, which is only refreshed by
+`/plugin marketplace update`. To update:
+
+```
+/plugin marketplace update code-tograph
+/plugin update code-tograph        # or /reload-plugins
+```
+
+The installed version is the `code-tograph==x.y.z` pin at the top of the
+skill (and the version folder under `~/.claude/plugins/cache/`). A project's
+`.code_tograph.toml` can say `requires = ">=0.2.1"`: an older plugin then
+stops with "these settings need code_tograph >= 0.2.1" and these steps,
+instead of failing on a setting it does not know. (Without `requires`, an
+older version ignores unknown settings with a warning.)
+
 Then, in your project: `/code-tograph init` (finds a usable build directory
 and suggests settings), `/code-tograph build`, `/code-tograph overview`,
 `/code-tograph callers Renderer::drawFrame`, ... or just ask Claude who calls
@@ -86,6 +104,7 @@ uvx --from code-tograph code-tograph-query --graph ../my-vault callers Renderer:
    # diagrams  = true           # Mermaid flowcharts + overview/ canvases
    # hide_trivial = true        # leave getters (no calls, <= 5 lines) out of the flowcharts
    # entry_points = ["Engine::tick"]   # roots besides main / shader stages (overview, unused)
+   # requires  = ">=0.2.1"      # minimum code_tograph version for everyone on the project
 
    # callables registered now and run later (render-graph passes, event
    # handlers) are invisible to the compiler; a rule adds inferred
@@ -174,12 +193,16 @@ If a function disappears but its note has your text, the note moves to
 | `overview` | entry points, most-called functions, coordinators, classes, shaders |
 | `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites |
 | `members <Class>` | a class's methods with caller counts |
-| `path <a> <b>` | shortest call chains from a to b |
+| `path <a> <b>` | shortest call chains from a to b; a hop marked `defines lambda` is where a lambda is created, not run, and the chains it actually runs through follow (`--calls-only` for just those) |
 | `flow <fn> --depth N` | ordered callee tree (`--no-external` notes what it hides) |
-| `impact <fn>` | transitive callers: what a change can affect |
+| `impact <fn>` | transitive callers: what a change can affect (plus, for a `[[dispatch]]` registrar / dispatcher, the callables registered through it / run by it) |
 | `unused` | never-called functions: possibly unused vs called implicitly (operators, constructors) |
 | `find <text>`, `math` | search; formulas |
 | `status` | have the C++/GLSL sources the graph was built from changed? (other edits do not count) |
+
+Exit codes, the same for every command: 0 answered; 1 answered but empty
+(no matches, no callers / callees, no path, no formulas); 2 could not answer
+(unknown or ambiguous name, no graph, bad settings).
 
 Names: `Class::method`, `Class.method(int)` for one overload,
 `Class::get() const` for the const one of an accessor pair,

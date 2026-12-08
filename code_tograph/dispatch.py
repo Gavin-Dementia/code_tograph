@@ -48,7 +48,7 @@ class DispatchReport:
     warnings: list[str] = field(default_factory=list)
 
 
-def parse_rules(raw) -> list[DispatchRule]:
+def parse_rules(raw, warnings: list[str] | None = None) -> list[DispatchRule]:
     rules = []
     for i, r in enumerate(raw or []):
         if not isinstance(r, dict) or not isinstance(r.get("registrar"), str):
@@ -69,7 +69,10 @@ def parse_rules(raw) -> list[DispatchRule]:
             raise ValueError(f"dispatch rule {i + 1}: 'untagged' must be a tag (string)")
         unknown = set(r) - {"registrar", "dispatcher", "untagged"}
         if unknown:
-            raise ValueError(f"dispatch rule {i + 1}: unknown keys {sorted(unknown)}")
+            msg = f"dispatch rule {i + 1}: unknown keys {sorted(unknown)}"
+            if warnings is None:
+                raise ValueError(msg)
+            warnings.append(msg + " ignored")
         rules.append(DispatchRule(r["registrar"].replace(".", "::"), [x.replace(".", "::") for x in d],
                                   when, untagged))
     return rules

@@ -16,16 +16,19 @@ Both commands come from the `code-tograph` Python package, run through
 `uvx` with a pinned version (nothing to install by hand):
 
 ```
-uvx --from code-tograph==0.2.0 code-tograph ...         # build the graph + vault
-uvx --from code-tograph==0.2.0 code-tograph-query ...   # query it
+uvx --from code-tograph==0.2.1 code-tograph ...         # build the graph + vault
+uvx --from code-tograph==0.2.1 code-tograph-query ...   # query it
 ```
 
-Below, `CG` means `uvx --from code-tograph==0.2.0 code-tograph` and `CGQ`
-means `uvx --from code-tograph==0.2.0 code-tograph-query`.
+Below, `CG` means `uvx --from code-tograph==0.2.1 code-tograph` and `CGQ`
+means `uvx --from code-tograph==0.2.1 code-tograph-query`.
 
 If `uvx` is not found, tell the user code_tograph needs `uv`
 (https://docs.astral.sh/uv/getting-started/installation/) and stop; do not
-install it yourself. The first run downloads the package and libclang
+install it yourself. If a command says the settings need a newer
+code_tograph (or warns about unknown keys), tell the user to run
+`/plugin marketplace update code-tograph` and then `/plugin update
+code-tograph` (`/plugin update` alone does not fetch new releases). The first run downloads the package and libclang
 (a few tens of MB); later runs are cached.
 
 ## Settings
@@ -94,10 +97,18 @@ const one of an accessor pair, `Parent::fn/addPass(Name)` for a lambda, or
 name prints the candidates (exit code 2): pick one and rerun, or ask which
 was meant.
 
+Query exit codes: 0 answered; 1 answered but empty (no matches, no callers
+/ callees, no path, no formulas: report that, it is not a failure); 2 could
+not answer (unknown or ambiguous name, no graph, bad settings: the message
+says which).
+
 Answer from the command output (it is short on purpose; don't read
 `graph.json` directly). Cite call sites as `file:line`. In `flow` output a
 gap in the numbering means hidden external calls (a line says how many);
-`~` lines are inferred registry dispatch. `unused` lists candidates only:
+`~` lines are inferred registry dispatch. In `path` output a hop marked
+`defines lambda` is where the lambda is created / registered, not where it
+runs; use the "runs through" chains that follow it to say how it executes.
+`unused` lists candidates only:
 check function pointers, virtual overrides and other build targets before
 calling anything dead. Mention the known limits when they matter: calls through `std::function` / function pointers
 are not resolved (lambdas show where they are *registered*, not when they

@@ -5,7 +5,13 @@
 Commands: overview, find, callers, callees, members, path, flow, impact,
 unused, math, status.
 Without --graph, the vault named in the nearest .code_tograph.toml is used.
-Exit codes: 0 ok, 1 nothing found, 2 bad name / ambiguous / no graph.
+
+Exit codes (the same for every command):
+  0  answered, with results
+  1  answered, but the answer is empty: no matches (find), no callers /
+     callees (callers, callees, flow, impact), no path, no formulas (math)
+  2  could not answer: unknown or ambiguous name, no graph, bad settings
+overview, unused, members and status always exit 0 when they run.
 """
 from __future__ import annotations
 
@@ -115,6 +121,7 @@ def cmd_callers(g: Graph, args, out) -> int:
         print(f"  <- {names(e.src)}  [via registry {e.attrs.get('via', '?')}, inferred]", file=out)
     if not edges and not runs:
         print("  (no callers in the project)", file=out)
+        return 1
     return 0
 
 
@@ -124,12 +131,16 @@ def cmd_callees(g: Graph, args, out) -> int:
         return 2
     names = Names(g)
     print(f"{names(n.id)}  {_loc(n)}", file=out)
-    for i, e in enumerate(_ordered(g, n.id), 1):
+    calls, runs = _ordered(g, n.id), _dispatched(g, n.id)
+    for i, e in enumerate(calls, 1):
         tag = " [lambda]" if e.relation == "defines_lambda" else ""
         ext = " [external]" if g.nodes.get(e.dst) and g.nodes[e.dst].kind == "external" else ""
         print(f"  {i}. {names(e.dst)}{tag}{ext}  {_sites(e)}", file=out)
-    for e in _dispatched(g, n.id):
+    for e in runs:
         print(f"  ~ {names(e.dst)}  [via registry {e.attrs.get('via', '?')}, inferred: may run]", file=out)
+    if not calls and not runs:
+        print("  (calls nothing)", file=out)
+        return 1
     return 0
 
 
@@ -138,47 +149,79 @@ def _dispatched(g: Graph, nid: str) -> list[Edge]:
                   key=lambda e: (g.nodes[e.dst].file or "", g.nodes[e.dst].line or 0, e.dst))
 
 
-def cmd_path(g: Graph, args, out) -> int:
-    a, b = _one(g, args.src, out), _one(g, args.dst, out)
-    if a is None or b is None:
-        return 2
-    # BFS keeping every predecessor at the shortest distance
-    dist = {a.id: 0}
+def _paths(g: Graph, a: str, b: str, rels, limit: int) -> list[list[Edge]]:
+    """Shortest chains a -> b over ``rels`` (BFS keeping every predecessor
+    at the shortest distance), at most ``limit`` of them."""
+    dist = {a: 0}
     preds: dict[str, list[Edge]] = {}
-    q = deque([a.id])
+    q = deque([a])
     while q:
         cur = q.popleft()
-        if cur == b.id:
+        if cur == b:
             continue
-        for e in g.out_edges(cur, REACH):
+        for e in g.out_edges(cur, rels):
             d = dist[cur] + 1
             if e.dst not in dist:
                 dist[e.dst] = d
                 q.append(e.dst)
             if dist[e.dst] == d:
                 preds.setdefault(e.dst, []).append(e)
-    names = Names(g)
-    if b.id not in dist:
-        print(f"no call path from {names(a.id)} to {names(b.id)}", file=out)
-        return 1
     paths: list[list[Edge]] = []
+    if b not in dist:
+        return paths
 
     def back(node: str, acc: list[Edge]) -> None:
-        if len(paths) >= args.max:
+        if len(paths) >= limit:
             return
-        if node == a.id:
+        if node == a:
             paths.append(list(reversed(acc)))
             return
-        for e in preds.get(node, []):
+        for e in sorted(preds.get(node, []), key=lambda e: e.src):
             back(e.src, acc + [e])
 
-    back(b.id, [])
-    for p in paths:
-        print(names(a.id) + "".join(
-            f" -> {names(e.dst)} " + ("(via registry)" if e.relation == "dispatches" else f"({_sites(e).split(',')[0]})")
-            for e in p), file=out)
-    return 0
+    back(b, [])
+    return paths
 
+
+def _hop(names: Names, e: Edge) -> str:
+    if e.relation == "dispatches":
+        how = "via registry"
+    elif e.relation == "defines_lambda":
+        # a lambda is created (often registered) here; it does not run here
+        site = _sites(e).split(",")[0]
+        how = "defines lambda" + (f", {site}" if site else "")
+    else:
+        how = _sites(e).split(",")[0]
+    return f" -> {names(e.dst)} ({how})"
+
+
+def cmd_path(g: Graph, args, out) -> int:
+    a, b = _one(g, args.src, out), _one(g, args.dst, out)
+    if a is None or b is None:
+        return 2
+    names = Names(g)
+    rels = ("calls", "dispatches") if args.calls_only else REACH
+    paths = _paths(g, a.id, b.id, rels, args.max)
+    if not paths:
+        what = "calls / inferred dispatch" if args.calls_only else "calls"
+        print(f"no path through {what} from {names(a.id)} to {names(b.id)}", file=out)
+        return 1
+    for p in paths:
+        print(names(a.id) + "".join(_hop(names, e) for e in p), file=out)
+    if args.calls_only or not any(e.relation == "defines_lambda" for p in paths for e in p):
+        return 0
+    # The shortest chain goes through where a lambda is *defined*; when it
+    # runs is a different chain (calls and inferred registry dispatch only).
+    runs = _paths(g, a.id, b.id, ("calls", "dispatches"), args.max)
+    if runs:
+        print("runs through (calls and inferred dispatch only):", file=out)
+        for p in runs:
+            print("  " + names(a.id) + "".join(_hop(names, e) for e in p), file=out)
+    else:
+        print("(\"defines lambda\" = created there, not run there; no chain of calls / inferred dispatch "
+              "reaches it: it runs later through a function pointer or std::function a [[dispatch]] rule "
+              "can describe)", file=out)
+    return 0
 
 def cmd_flow(g: Graph, args, out) -> int:
     n = _one(g, args.name, out)
@@ -213,6 +256,9 @@ def cmd_flow(g: Graph, args, out) -> int:
                 seen.add(e.dst)
                 walk(e.dst, depth + 1)
 
+    if not _ordered(g, n.id) and not _dispatched(g, n.id):
+        print("  (calls nothing)", file=out)
+        return 1
     walk(n.id, 1)
     return 0
 
@@ -248,7 +294,32 @@ def cmd_impact(g: Graph, args, out) -> int:
             print(f"    {x}", file=out)
         if len(items) > args.limit:
             print(f"    ... {len(items) - args.limit} more", file=out)
-    return 0
+    found = len(dist) > 1
+    # Registrars and dispatchers also affect code downstream of them: the
+    # callables registered through a registrar and run later by a dispatcher.
+    qualified = n.attrs.get("qualified") or n.name
+    registered = sorted((x for x in g.nodes.values()
+                         if x.kind == "lambda" and x.attrs.get("registered_by") == qualified),
+                        key=lambda x: (x.file or "", x.line or 0, x.id))
+    if registered:
+        found = True
+        print(f"  registered through it ({len(registered)}; changing how it stores them affects when they run):",
+              file=out)
+        for x in registered[: args.limit]:
+            by = sorted({names(e.src) for e in g.in_edges(x.id, ["dispatches"])})
+            run = f"  [run by {', '.join(by)}, inferred]" if by else ""
+            print(f"    {names(x.id)}  {_loc(x)}{run}", file=out)
+        if len(registered) > args.limit:
+            print(f"    ... {len(registered) - args.limit} more", file=out)
+    runs = _dispatched(g, n.id)
+    if runs:
+        found = True
+        print(f"  runs through the registry ({len(runs)}, inferred):", file=out)
+        for e in runs[: args.limit]:
+            print(f"    {names(e.dst)}  {_loc(g.nodes[e.dst])}", file=out)
+        if len(runs) > args.limit:
+            print(f"    ... {len(runs) - args.limit} more", file=out)
+    return 0 if found else 1
 
 
 def cmd_overview(g: Graph, args, out) -> int:
@@ -326,7 +397,8 @@ def cmd_members(g: Graph, args, out) -> int:
                      key=lambda m: (m.file or "", m.line or 0, m.id))
     print(f"{names(c.id)}  {_loc(c)}: {len(methods)} methods", file=out)
     for m in methods:
-        print(f"  {names(m.id)}  {_loc(m)}  ({fi.get(m.id, 0)} callers)", file=out)
+        k = fi.get(m.id, 0)
+        print(f"  {names(m.id)}  {_loc(m)}  ({k} caller{'' if k == 1 else 's'})", file=out)
     return 0
 
 
@@ -335,7 +407,7 @@ def cmd_math(g: Graph, args, out) -> int:
     formulas = sorted((n for n in g.nodes.values() if n.kind == "formula"), key=lambda n: n.id)
     if not formulas:
         print("no @math formulas in the graph", file=out)
-        return 1
+        return 1  # an empty answer, like find / callers / path
     for f in formulas:
         print(f"{names(f.id)}: {f.attrs.get('title', '')}  ({f.attrs.get('defined_at', '?')})", file=out)
         impl = [names(e.src) for e in g.in_edges(f.id, ["implements"])]
@@ -398,7 +470,15 @@ def _load(graph_arg: str | None, out) -> Graph | None:
         if cfg_path is None:
             print("no --graph given and no .code_tograph.toml found", file=out)
             return None
-        p = load_config(cfg_path).vault
+        try:
+            cfg = load_config(cfg_path)
+        except (OSError, ValueError) as e:
+            # same message and exit code (2) as the build command
+            print(f"code_tograph: {e}", file=sys.stderr)
+            return None
+        for w in cfg.warnings:
+            print(f"code_tograph: warning: {w}", file=sys.stderr)
+        p = cfg.vault
     if p.is_dir():
         p = p / "graph.json"
     if not p.is_file():
@@ -433,6 +513,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("src")
     s.add_argument("dst")
     s.add_argument("--max", type=int, default=5)
+    s.add_argument("--calls-only", action="store_true",
+                   help="follow only calls and inferred dispatch, not where lambdas are defined")
     s.set_defaults(fn=cmd_path)
     s = sub.add_parser("flow", help="ordered callee tree of NAME")
     s.add_argument("name")

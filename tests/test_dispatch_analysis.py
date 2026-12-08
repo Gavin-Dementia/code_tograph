@@ -108,7 +108,7 @@ def test_overview_unused_members(tmp_path: Path):
     out = _q(tmp_path, "unused")
     assert "possibly unused (1)" in out and "Util::dead  src/x.cpp:1" in out
     out = _q(tmp_path, "members", "Buffer")
-    assert "Buffer  src/b.h:1: 2 methods" in out and "Buffer::create(int)  src/b.cpp:5  (1 callers)" in out
+    assert "Buffer  src/b.h:1: 2 methods" in out and "Buffer::create(int)  src/b.cpp:5  (1 caller)" in out
     index = (tmp_path / "index.md").read_text(encoding="utf-8")
     assert "## Never called: possibly unused\n- [[Util.dead]]" in index
 

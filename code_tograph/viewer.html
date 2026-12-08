@@ -53,6 +53,9 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
 .more text { fill: var(--muted); font-size: 12px; }
 .ed { fill: none; stroke: var(--faint); stroke-width: 1.3; }
 .ed.dash { stroke-dasharray: 5 4; }
+.ed.inf { stroke: var(--lambda); stroke-opacity: .75; stroke-dasharray: 5 4; }
+#legend { color: var(--muted); font-size: 12px; }
+#legend svg { vertical-align: middle; margin-right: 4px; }
 #info { background: var(--bg2); border-left: 1px solid var(--border); overflow: auto; padding: 14px 16px 30px; }
 #info h2 { font-size: 16px; margin: 0 0 6px; word-break: break-word; }
 #info code { background: var(--bg3); padding: 1px 5px; border-radius: 4px; font-size: 12px; word-break: break-all; }
@@ -84,6 +87,7 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
       <label class="tog" title="Functions that call nothing and are at most a few lines long"><input type="checkbox" id="triv">getters</label>
       <label class="tog"><input type="checkbox" id="ext" checked>external calls</label>
       <button id="theme">Light</button>
+      <span id="legend" hidden title="Not resolved by the compiler: a [[dispatch]] rule in .code_tograph.toml says this function runs callables registered elsewhere"><svg width="28" height="8"><path class="ed inf" d="M1,4 H27"/></svg>may run (via registry, inferred)</span>
       <span id="status"></span>
     </div>
     <svg id="svg"><g id="vp"></g></svg>
@@ -106,6 +110,7 @@ const R_GROUPS = [["cl", "Calls (in order)"], ["d", "May run (via registry, infe
   ["m", "Methods"], ["x", "Implements"], ["u", "Uses formula"]];
 const L_GROUPS = [["c", "Called by"], ["d", "Run by (via registry, inferred)"], ["l", "Defined in"], ["s", "Loaded by"], ["i", "Included by"],
   ["m", "Class"], ["f", "Shader"], ["x", "Implemented by"], ["u", "Used by"]];
+const INFERRED_TIP = "may run here via a registry (inferred from a [[dispatch]] rule, not resolved by the compiler)";
 const MAXK = 30, ROW = 38, H = 28, GAP = 64;
 const MAX_BOXES = 600;   // per view: keeps drawing cheap however far it is expanded
 let budget = 0, capped = false;
@@ -196,11 +201,14 @@ function draw() {
   place(R, 1); place(L, -1);
   trees = [R, L];
   const edges = [], nodes = [];
+  let inferred = false;
   function walk(n, dir) {
     for (const c of n.kids) {
       const x1 = dir > 0 ? n.x + n.w : n.x, x2 = dir > 0 ? c.x : c.x + c.w;
       const tgOff = n.depth > 0 ? 12 * dir : 0;
-      edges.push(`<path class="ed${SOLID[c.rel] ? "" : " dash"}" d="${edgePath(x1 + tgOff, n.y, x2, c.y)}"/>`);
+      const d = edgePath(x1 + tgOff, n.y, x2, c.y);
+      if (c.rel === "d") { inferred = true; edges.push(`<path class="ed inf" d="${d}"><title>${INFERRED_TIP}</title></path>`); }
+      else edges.push(`<path class="ed${SOLID[c.rel] ? "" : " dash"}" d="${d}"/>`);
       walk(c, dir);
     }
     if (n.more) {
@@ -214,6 +222,7 @@ function draw() {
   }
   walk(R, 1); walk(L, -1);
   $("vp").innerHTML = edges.join("") + nodes.join("");
+  $("legend").hidden = !inferred;
   let hid = 0;
   for (const t of trees) (function cnt(n) { if (n.open && (n.depth > 0 || t === R)) hid += n.hidden; n.kids.forEach(cnt); })(t);
   $("status").textContent = (hid ? `${hid} call${hid > 1 ? "s" : ""} hidden in this view (getters / external; numbers keep the call order)` : "") +
@@ -223,7 +232,7 @@ function nodeSvg(n, dir) {
   const k = N[n.i][KIND], root = n.depth === 0;
   const cls = "nd" + (root ? " root" : "") + (n.i === st.sel && !root ? " sel" : "") + (n.cycle ? " cycle" : "");
   const num = n.num ? `<tspan class="num">${n.num}. </tspan>` : "";
-  const tip = esc(N[n.i][LABEL]) + (n.open && n.hidden ? ` \u2014 ${n.hidden} hidden call${n.hidden > 1 ? "s" : ""} (getters / external)` : "");
+  const tip = esc(N[n.i][LABEL]) + (n.rel === "d" ? ` — ${INFERRED_TIP}` : "") + (n.open && n.hidden ? ` \u2014 ${n.hidden} hidden call${n.hidden > 1 ? "s" : ""} (getters / external)` : "");
   let s = `<g class="${cls}" data-key="${n.key}" data-i="${n.i}"><title>${tip}</title>` +
     `<rect class="box" x="${n.x}" y="${n.y - H / 2}" width="${n.w}" height="${H}" rx="6" style="stroke:${COLOR[k] || "var(--faint)"}"/>` +
     `<text x="${n.x + 12}" y="${n.y + 4.5}">${num}${esc(N[n.i][LABEL])}${n.cycle ? " ↻" : ""}</text>`;
@@ -282,9 +291,19 @@ function focus(i, push = true) {
   else history.replaceState({ i, d: st.depth }, "", url);
   $("back").disabled = st.depth === 0;
 }
+function fromHash() {
+  const h = decodeURIComponent(location.hash.slice(1));
+  return byNote.has(h) ? byNote.get(h) : (/^\d+$/.test(h) && +h < N.length ? +h : null);
+}
 window.addEventListener("popstate", e => {
   const s = e.state;
   if (s && typeof s.i === "number") { st.depth = s.d || 0; focus(s.i, false); }
+});
+// A hash typed in the address bar, or another link into this page (e.g. from
+// Obsidian), makes a new history entry without our state: follow it.
+window.addEventListener("hashchange", () => {
+  const i = fromHash();
+  if (i !== null && i !== st.root) { st.depth++; focus(i, false); }
 });
 function select(i) { st.sel = i; draw(); info(i); }
 $("svg").addEventListener("click", e => {
@@ -356,7 +375,7 @@ function itemHtml(i, why) {
 function list() {
   const q = $("q").value.trim().toLowerCase(), out = [];
   if (!q) {
-    const sec = (title, ids) => { if (ids.length) out.push(`<div class="grp">${title}</div>` + ids.map(itemHtml).join("")); };
+    const sec = (title, ids) => { if (ids.length) out.push(`<div class="grp">${title}</div>` + ids.map(i => itemHtml(i)).join("")); };
     sec("Entry points", D.entries);
     sec("Classes", D.classes);
     sec("Shaders", D.shaders);
@@ -387,8 +406,7 @@ try { if (localStorage.getItem("code_tograph.theme") === "light") $("theme").onc
 $("proj").textContent = (D.root || "") + (D.commit ? " @ " + D.commit : "");
 list();
 (function start() {
-  const h = decodeURIComponent(location.hash.slice(1));
-  let i = byNote.has(h) ? byNote.get(h) : (/^\d+$/.test(h) && +h < N.length ? +h : null);
+  let i = fromHash();
   if (i === null) i = D.start;
   if (i !== null && i !== undefined) focus(i, false);
   else $("info").innerHTML = '<div class="hint">Pick a function on the left.</div>';
