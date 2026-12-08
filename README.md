@@ -26,6 +26,9 @@ can read as a map of the code, and that Claude Code can query:
   order on the right and its callers on the left, click `+` to open a level,
   double-click to follow a call; **Modules** (or `M`) shows the same view
   for modules, with call counts, and a module's panel lists its functions;
+  changed functions are red, the paths to them open by themselves, and
+  **Next change** (`N`) steps through them; **Legend** explains the colours;
+  both side panels can be dragged wider;
   the page only lays out what is on screen,
   so an idle page uses no CPU;
 - **flowcharts in the notes**: every function note has a Mermaid flowchart of
