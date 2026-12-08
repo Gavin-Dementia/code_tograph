@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 from code_tograph.model import Edge, Graph, Node
-from code_tograph.modules import build_modules, canvas, layers, module_of
+from code_tograph.modules import build_modules, canvas, change_counts, changed_label, layers, module_of
 from code_tograph.query import main as query
 from code_tograph.vault_writer import write_vault
 
@@ -69,3 +69,42 @@ def test_module_notes_and_query(tmp_path: Path, capsys):
     assert "4 modules" in out
     assert "vulkan/frame  (1 fn)\n  -> vulkan/device 2, shaders 1\n  <- core 1" in out
     assert "called from outside: Device::get 2, Device::create 1" in out
+
+
+_REC = {"mode": "build", "base": "previous build", "items": [
+    {"id": "dev", "status": "modified", "name": "Device::get", "file": "src/vulkan/device/Device.cpp", "line": 1},
+    {"id": "old", "status": "removed", "name": "Device::reset", "file": "src/vulkan/device/Device.cpp", "line": 9},
+    {"id": "draw", "status": "added", "name": "Renderer::draw", "file": "src/vulkan/frame/Renderer.cpp", "line": 1},
+]}
+
+
+def test_change_counts_and_label():
+    mods, of = build_modules(_graph())
+    c = change_counts(_REC, of)
+    assert c == {"vulkan/device": {"modified": 1, "removed": 1}, "vulkan/frame": {"added": 1}}
+    assert changed_label(c["vulkan/device"]) == "2 changed (1 modified, 1 removed)"
+    assert changed_label(c["vulkan/frame"]) == "1 added"
+    assert changed_label(change_counts({"items": [_REC["items"][0]]}, of)["vulkan/device"]) == "1 modified"
+    assert changed_label(None) == ""
+    board = json.loads(canvas(mods, changed=c))
+    red = [n for n in board["nodes"] if n.get("color") == "1"]
+    assert len(red) == 2 and any("**2 changed (1 modified, 1 removed)**" in n["text"] for n in red)
+
+
+def test_changed_modules_in_vault_and_query(tmp_path: Path, capsys):
+    g = _graph()
+    g.meta["changes"] = _REC
+    write_vault(g, tmp_path / "v")
+    note = (tmp_path / "v" / "modules" / "vulkan.device (module).md").read_text(encoding="utf-8")
+    assert "tags: [module, changed]" in note
+    assert "> [!warning] 2 changed (1 modified, 1 removed) since previous build" in note
+    assert "- `Device::reset` (removed, was in `src/vulkan/device/Device.cpp`)" in note
+    core = (tmp_path / "v" / "modules" / "core (module).md").read_text(encoding="utf-8")
+    assert "changed" not in core
+    index = (tmp_path / "v" / "index.md").read_text(encoding="utf-8")
+    assert "[[vulkan.device (module)|vulkan/device]] - 2 functions - **2 changed (1 modified, 1 removed)**" in index
+    capsys.readouterr()
+    assert query(["--graph", str(tmp_path / "v"), "modules"]) == 0
+    out = capsys.readouterr().out
+    assert "vulkan/device  (2 fn)  [2 changed (1 modified, 1 removed)]" in out
+    assert "core  (1 fn)\n" in out

@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 
 from .config import find_config, load_config
 from .changes import affected, by_folder, git_changes, summary as change_summary
-from .modules import build_modules
+from .modules import build_modules, change_counts, changed_label, depth_of
 from .analysis import class_fan_in, entry_points, fan_in, fan_out, never_called
 from .freshness import check
 from .diagrams import Diagrams
@@ -385,14 +385,16 @@ def cmd_impact(g: Graph, args, out) -> int:
 
 def cmd_modules(g: Graph, args, out) -> int:
     """The skeleton: modules (folders) with their size and dependencies."""
-    mods, _ = build_modules(g, args.depth)
+    mods, of = build_modules(g, args.depth)
+    chg = change_counts(g.meta.get("changes"), of, args.depth or depth_of(g))
     names = Names(g)
     print(f"{len(mods)} modules (folders, {args.depth or g.meta.get('module_depth') or 2} levels after src/ "
           "or include/); -> calls into, <- called from", file=out)
     for k, m in mods.items():
         size = f"{len(m.functions)} fn" + (f", {len(m.classes)} class{'es' if len(m.classes) != 1 else ''}" if m.classes else "") + (
             f", {len(m.shaders)} shaders" if m.shaders else "")
-        print(f"{k}  ({size})", file=out)
+        mark = changed_label(chg.get(k))
+        print(f"{k}  ({size})" + (f"  [{mark}]" if mark else ""), file=out)
         top = lambda c: ", ".join(f"{x} {n}" for x, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))[:args.top])
         if m.uses:
             print(f"  -> {top(m.uses)}" + (f", ... {len(m.uses) - args.top} more" if len(m.uses) > args.top else ""),

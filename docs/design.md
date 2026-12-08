@@ -118,7 +118,9 @@ source land in one module. Dependencies count `calls`, `dispatches` and
 functions they reach (a module's interface). `overview/Modules.canvas` puts
 callers left of callees: a depth-first walk from the entry points' modules
 drops the edges that close a cycle, then each module goes one column right of
-its rightmost caller.
+its rightmost caller. When a change record exists, modules holding changed
+functions (removed ones by their old file) are red on the board, tagged
+`changed`, and say how many changed in their note, the index and `modules`.
 
 ## Formulas (`math_tags.py`)
 

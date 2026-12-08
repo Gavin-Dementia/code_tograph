@@ -158,7 +158,7 @@ code_tograph.html                        interactive call-flow viewer (open in a
 overview/Call flow.canvas                call tree from main (or the biggest entry point)
 overview/Lambdas by owner.canvas         lambdas registered per function, and shaders they reach
 overview/Shaders.canvas                  C++ loaders -> shaders -> includes
-overview/Modules.canvas                  modules, callers left of callees, arrows labelled with call counts
+overview/Modules.canvas                  modules, callers left of callees, arrows labelled with call counts; changed modules in red
 index.md                                 viewer link, counts, entry points, never-called functions, classes, source commit
 graph.json                               the whole graph, for queries
 ```

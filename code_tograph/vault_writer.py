@@ -18,7 +18,8 @@ from urllib.parse import quote
 
 from .analysis import entry_points, never_called
 from .changes import affected, by_folder, summary as change_summary
-from .modules import build_modules, canvas as modules_canvas, note_name as module_note
+from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label,
+                      depth_of, module_of, note_name as module_note)
 from .diagrams import DiagramOptions, Diagrams
 from .html_view import FILENAME as VIEWER, html_for_vault
 from .model import Graph, Node, site_label
@@ -189,6 +190,13 @@ class _Renderer:
         rec = g.meta.get("changes") or {}
         self.change_base = rec.get("base", "")
         self.changed = {i["id"]: i for i in rec.get("items") or [] if i["status"] != "removed"}
+        self.module_changes = change_counts(rec, self.module_of, depth_of(g))
+        self.removed_in = {}
+        for i in rec.get("items") or []:
+            if i["status"] == "removed":
+                key = module_of(i.get("file"), depth_of(g))
+                if key is not None:
+                    self.removed_in.setdefault(key, []).append(i)
 
     def change_callout(self, nid: str) -> str:
         i = self.changed.get(nid)
@@ -235,13 +243,16 @@ class _Renderer:
         """A module (folder) note: size, dependencies both ways, the
         functions other modules call (its interface), classes, files."""
         m = self.modules[key]
-        fm = _frontmatter([("id", f"module:{key}"), ("kind", "module"), ("tags", ["module"])])
+        chg = changed_label(self.module_changes.get(key))
+        fm = _frontmatter([("id", f"module:{key}"), ("kind", "module"),
+                           ("tags", ["module"] + (["changed"] if chg else []))])
         parts = [f"{len(m.functions)} functions"] + ([f"{len(m.classes)} class{'es' if len(m.classes) != 1 else ''}"] if m.classes else []) + (
             [f"{len(m.shaders)} shader{'s' if len(m.shaders) != 1 else ''}"] if m.shaders else []) + [f"{len(m.files)} file{'s' if len(m.files) != 1 else ''}"]
         body = f"# {key}\n\n{', '.join(parts)}.\n"
         changed = [x for x in m.functions if x in self.changed]
-        if changed:
-            body += f"\n> [!warning] {len(changed)} changed since {self.change_base} - see [[changes]].\n"
+        removed = self.removed_in.get(key, [])
+        if chg:
+            body += f"\n> [!warning] {chg} since {self.change_base} - see [[changes]].\n"
         body += self.section("Depends on (calls into)", [
             f"- {self.module_link(k)} - {n} call{'s' if n != 1 else ''}"
             for k, n in sorted(m.uses.items(), key=lambda kv: (-kv[1], kv[0]))])
@@ -252,7 +263,8 @@ class _Renderer:
         body += self.section("Called from other modules", [
             f"- {self.link(x)} - {n}" for x, n in entry[:40]] + (
             [f"- ... {len(entry) - 40} more"] if len(entry) > 40 else []))
-        body += self.section("Changed", [f"- {self.link(x)} ({self.changed[x]['status']})" for x in changed])
+        body += self.section("Changed", [f"- {self.link(x)} ({self.changed[x]['status']})" for x in changed] + [
+            f"- `{i['name']}` (removed, was in `{i.get('file')}`)" for i in removed])
         body += self.section("Classes", sorted(f"- {self.link(c)}" for c in m.classes))
         body += self.section("Shaders", sorted(f"- {self.link(s)}" for s in m.shaders))
         body += self.section("Files", [f"- `{f}`" for f in sorted(m.files)])
@@ -489,6 +501,7 @@ class _Renderer:
         if self.modules:
             body += self.section("Modules (folders)", [
                 f"- {self.module_link(k)} - {len(m.functions)} functions"
+                + (f" - **{changed_label(self.module_changes[k])}**" if k in self.module_changes else "")
                 for k, m in self.modules.items()] + (
                 ["", "Dependencies between them: `overview/Modules.canvas`."] if self.diagrams is not None else []))
         if self.diagrams is not None:
@@ -719,7 +732,7 @@ def write_vault(g: Graph, vault: Path | str, diagrams: DiagramOptions | None = N
         boards = diag.canvases()
         if len(r.modules) > 1:
             starts = [r.module_of[x] for x in entry_points(g) if x in r.module_of]
-            boards["overview/Modules.canvas"] = modules_canvas(r.modules, starts)
+            boards["overview/Modules.canvas"] = modules_canvas(r.modules, starts, changed=r.module_changes)
         _write_canvases(vault, boards, report)
         _write_if_changed(vault / VIEWER, html_for_vault(g, paths, diag, vault))
     _write_if_changed(vault / "graph.json", g.to_json())

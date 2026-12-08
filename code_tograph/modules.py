@@ -83,6 +83,26 @@ def build_modules(g: Graph, depth: int | None = None) -> tuple[dict[str, Module]
     return dict(sorted(mods.items())), of
 
 
+def change_counts(rec: dict | None, of: dict[str, str], depth: int = DEPTH) -> dict[str, Counter]:
+    """Changed functions per module, by status, from a change record
+    (``Graph.meta["changes"]``); removed ones are placed by their old file."""
+    out: dict[str, Counter] = {}
+    for i in (rec or {}).get("items") or []:
+        key = of.get(i["id"]) if i["status"] != "removed" else module_of(i.get("file"), depth)
+        if key is not None:
+            out.setdefault(key, Counter())[i["status"]] += 1
+    return out
+
+
+def changed_label(c: Counter | None) -> str:
+    """``3 modified``, or ``2 changed (1 added, 1 removed)``; empty when nothing changed."""
+    if not c:
+        return ""
+    n = sum(c.values())
+    parts = [f"{c[s]} {s}" for s in ("added", "modified", "removed") if c.get(s)]
+    return parts[0] if len(parts) == 1 else f"{n} changed ({', '.join(parts)})"
+
+
 def layers(mods: dict[str, Module], starts: list[str] | None = None) -> list[list[str]]:
     """Columns for a left-to-right drawing, callers left of callees.
     A depth-first walk over "calls into", from ``starts`` (the modules
@@ -133,9 +153,11 @@ def note_name(key: str) -> str:
     return key.replace("/", ".") + " (module)"
 
 
-def canvas(mods: dict[str, Module], starts: list[str] | None = None, min_edges: int = 1) -> str:
+def canvas(mods: dict[str, Module], starts: list[str] | None = None, min_edges: int = 1,
+           changed: dict[str, Counter] | None = None) -> str:
     """overview/Modules.canvas: one box per module (linking its note),
-    columns by dependency, arrows labelled with the number of calls."""
+    columns by dependency, arrows labelled with the number of calls;
+    modules with changed functions are red and say how many."""
     import hashlib
 
     def cid(s: str) -> str:
@@ -150,8 +172,12 @@ def canvas(mods: dict[str, Module], starts: list[str] | None = None, min_edges: 
             text = (f"[[{note_name(k)}|{k}]]\n{len(m.functions)} functions"
                     + (f", {len(m.classes)} class{'es' if len(m.classes) != 1 else ''}" if m.classes else "")
                     + (f", {len(m.shaders)} shader{'s' if len(m.shaders) != 1 else ''}" if m.shaders else ""))
-            nodes.append({"id": cid(k), "type": "text", "text": text, "x": x, "y": i * 110,
-                          "width": width, "height": 80})
+            chg = changed_label((changed or {}).get(k))
+            box = {"id": cid(k), "type": "text", "text": text + (f"\n**{chg}**" if chg else ""),
+                   "x": x, "y": i * 130, "width": max(width, 10 * len(chg) + 40), "height": 100 if chg else 80}
+            if chg:
+                box["color"] = "1"
+            nodes.append(box)
         x += width + 160
     for k, m in mods.items():
         for dst, n in sorted(m.uses.items()):
