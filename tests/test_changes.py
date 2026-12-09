@@ -369,3 +369,38 @@ def test_explain_an_old_git_record_without_a_timestamp():
     from code_tograph.changes import explain
     text = explain({"mode": "git", "base": "main (abc)", "items": []})
     assert "made by an older version" in text and "next build recomputes it" in text and "?" not in text
+
+
+def _plain_repo(root: Path, files: dict[str, str]):
+    def git(*a):
+        subprocess.run(["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    return git
+
+
+def test_git_mode_sees_files_with_non_ascii_paths(tmp_path: Path):
+    # U1: git quotes such paths ("b/\346\270\262...") unless told not to
+    root = tmp_path / "p"
+    _plain_repo(root, {"渲染/a.cpp": "int f()\n{\n    return 1;\n}\n"})
+    subprocess.run(["git", "-C", str(root), "config", "core.quotePath", "true"], check=True)  # the default, made explicit
+    (root / "渲染/a.cpp").write_text("int f()\n{\n    return 2;\n}\n", encoding="utf-8")
+    (root / "渲染/新.cpp").write_text("int g()\n{\n    return 3;\n}\n", encoding="utf-8")
+    g = Graph()
+    g.add_node(Node("F:f", "function", "f", "渲染/a.cpp", 1, 4, attrs={"qualified": "f"}))
+    g.add_node(Node("F:g", "function", "g", "渲染/新.cpp", 1, 4, attrs={"qualified": "g"}))
+    got = {i["name"]: i["status"] for i in git_changes(g.finalize(), root, "HEAD")["items"]}
+    assert got == {"f": "modified", "g": "added"}
+
+
+def test_quoted_diff_paths_are_unquoted():
+    from code_tograph.changes import _parse_diff
+    q = r"\346\270\262\346\237\223/a\tb.cpp"  # 渲染/a<TAB>b.cpp, as git quotes it
+    text = (f'diff --git "a/{q}" "b/{q}"\n--- "a/{q}"\n+++ "b/{q}"\n'
+            '@@ -3 +3 @@\n-    return 1;\n+    return 2;\n')
+    ranges, _, _ = _parse_diff(text)
+    assert ranges == {"渲染/a\tb.cpp": [(3, 3, "mod")]}

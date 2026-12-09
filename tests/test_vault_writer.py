@@ -201,3 +201,27 @@ def test_function_note_shows_the_formula_inline(tmp_path: Path):
     assert "> [!math]- uses [[fresnel|Fresnel (Schlick)]]" in used
     formula = next((tmp_path / "v").rglob("fresnel.md")).read_text(encoding="utf-8")
     assert "- $F_0$ (`F0`): reflectance" in formula
+
+
+def test_user_section_survives_a_bom(tmp_path: Path):
+    # U3: some Windows editors save with a UTF-8 BOM
+    g = _graph()
+    write_vault(g, tmp_path)
+    note = tmp_path / "code/cpp/FrameRenderer/FrameRenderer.draw.md"
+    note.write_text(note.read_text(encoding="utf-8") + "draw is called once per frame\n", encoding="utf-8-sig")
+    r = write_vault(g, tmp_path)
+    assert note.read_text(encoding="utf-8").endswith("draw is called once per frame\n")
+    assert not (tmp_path / "_orphaned").exists()
+
+
+def test_an_unrecognised_file_in_the_way_is_moved_not_overwritten(tmp_path: Path):
+    g = _graph()
+    note = tmp_path / "code/cpp/FrameRenderer/FrameRenderer.draw.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("# my own draw notes\n", encoding="utf-8")
+    r = write_vault(g, tmp_path)
+    assert MARKER in note.read_text(encoding="utf-8")  # the generated note is written
+    kept = tmp_path / "_orphaned/FrameRenderer.draw.md"
+    assert kept.read_text(encoding="utf-8") == "# my own draw notes\n"
+    assert r.orphaned == 1
+    assert write_vault(g, tmp_path).orphaned == 0

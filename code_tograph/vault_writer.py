@@ -536,7 +536,7 @@ class _Renderer:
 def _read_generated(path: Path) -> tuple[str | None, str] | None:
     """-> (id, user part) for a note we generated, else None."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8-sig")  # -sig: an editor may add a BOM (U3)
     except (OSError, UnicodeDecodeError):
         return None
     if not text.startswith("---\n"):
@@ -594,6 +594,27 @@ def _write_if_changed(path: Path, text: str) -> bool:
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     return True
+
+
+def _to_orphaned(vault: Path, p: Path) -> None:
+    """Move ``p`` into ``_orphaned/`` under a free name; a note we generated
+    is marked as orphaned, any other file is moved as it is."""
+    dest = vault / "_orphaned" / p.name
+    k = 2
+    while dest.exists():
+        dest = vault / "_orphaned" / f"{p.stem} ~{k}{p.suffix}"
+        k += 1
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        text = p.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        text = None
+    if text is not None and GENERATED in text:
+        with open(dest, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text.replace(GENERATED, ORPHANED, 1))
+        p.unlink()
+    else:
+        p.replace(dest)
 
 
 CANVAS_STATE = ".code_tograph/canvas.json"
@@ -691,7 +712,12 @@ def write_vault(g: Graph, vault: Path | str, diagrams: DiagramOptions | None = N
     for key in r.modules:
         new[f"modules/{module_note(key)}.md"] = (f"module:{key}", r.render_module(key))
 
+    old_paths_lower = {k.lower() for k in old_by_path}
     for rel, (nid, text) in new.items():
+        if rel.lower() not in old_paths_lower and (vault / rel).is_file():
+            # a file we did not write (or cannot read) is in the way: keep it (U3)
+            _to_orphaned(vault, vault / rel)
+            report.orphaned += 1
         user = None
         if nid in old_by_id:
             user = old_by_id[nid][1]
@@ -710,16 +736,7 @@ def write_vault(g: Graph, vault: Path | str, diagrams: DiagramOptions | None = N
             continue
         p = vault / rel
         if nid not in new_ids and _has_user_content(user):
-            dest = vault / "_orphaned" / p.name
-            k = 2
-            while dest.exists():
-                dest = vault / "_orphaned" / f"{p.stem} ~{k}.md"
-                k += 1
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            text = p.read_text(encoding="utf-8").replace(GENERATED, ORPHANED, 1)
-            with open(dest, "w", encoding="utf-8", newline="\n") as f:
-                f.write(text)
-            p.unlink()
+            _to_orphaned(vault, p)
             report.orphaned += 1
         else:
             p.unlink()

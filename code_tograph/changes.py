@@ -213,7 +213,8 @@ _HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)")
 
 def _git(root: Path, *args: str) -> tuple[int, str, str]:
     try:
-        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+        # core.quotePath=false: paths as UTF-8, not quoted octal escapes (U1)
+        r = subprocess.run(["git", "-C", str(root), "-c", "core.quotePath=false", *args], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, "", str(e)
@@ -235,6 +236,32 @@ CODE_EXTS = {".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", "
 _NOT_DEF = {"if", "for", "while", "switch", "return", "else", "do", "sizeof", "static_assert", "case",
             "decltype", "alignof", "delete", "new", "throw", "using", "typedef", "define", "include",
             "co_return", "co_await", "co_yield"}
+
+
+def _diff_path(p: str) -> str:
+    """A path from a ``---`` / ``+++`` line. git puts a path with a tab, a
+    quote or a backslash (or, with core.quotePath, any non-ASCII byte) in
+    quotes with C escapes, octal for the bytes; undo that."""
+    p = p.rstrip("\t\r\n ")
+    if len(p) < 2 or not (p[0] == p[-1] == '"'):
+        return p
+    esc = {"n": 10, "t": 9, "r": 13, "a": 7, "b": 8, "f": 12, "v": 11}
+    out, s, i = bytearray(), p[1:-1], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            octal = s[i + 1:i + 4]
+            if len(octal) == 3 and all(ch in "01234567" for ch in octal):
+                out.append(int(octal, 8) & 0xFF)
+                i += 4
+                continue
+            nxt = s[i + 1]
+            out += bytes([esc[nxt]]) if nxt in esc else nxt.encode("utf-8")
+            i += 2
+            continue
+        out += c.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", errors="replace")
 
 
 def _removed_defs(line: str) -> str | None:
@@ -344,11 +371,11 @@ def _parse_diff(text: str, old_text=None):
         elif hunk is not None and line.startswith("+"):
             hunk["plus"].append(line[1:])
         elif line.startswith("--- "):
-            p = line[4:].strip()
+            p = _diff_path(line[4:])
             was_new = p == "/dev/null"
             old = None if was_new else p[2:] if p.startswith("a/") else p
         elif line.startswith("+++ "):
-            p = line[4:].strip()
+            p = _diff_path(line[4:])
             cur = None if p == "/dev/null" else p[2:] if p.startswith("b/") else p
             if cur and was_new:
                 new_files.add(cur)
@@ -385,9 +412,9 @@ def git_changes(g: Graph, root: Path | str, ref: str) -> dict:
         return out if rc == 0 else None
 
     ranges, new_files, removed_defs = _parse_diff(text, old_text)
-    rc, untracked, _ = _git(root, "ls-files", "--others", "--exclude-standard")
+    rc, untracked, _ = _git(root, "ls-files", "-z", "--others", "--exclude-standard")
     if rc == 0:
-        new_files |= {x.strip() for x in untracked.splitlines() if x.strip()}
+        new_files |= {x for x in untracked.split("\0") if x}
     names = Names(g)
     items = []
     for n in g.nodes.values():
