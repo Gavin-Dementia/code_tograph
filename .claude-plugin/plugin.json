@@ -1,7 +1,7 @@
 {
   "name": "code-tograph",
   "displayName": "code_tograph",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Compiler-resolved call graph of a C++/GLSL project as an Obsidian vault: one note per function with call arrows in call order, shader include/load links, and LaTeX formula notes linked to the code that implements them. Answers callers / callees / call paths / impact questions for Claude.",
   "author": { "name": "GavinTu" },
   "homepage": "https://github.com/Gavin-Dementia/code_tograph",
