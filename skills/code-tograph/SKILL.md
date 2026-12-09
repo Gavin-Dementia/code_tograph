@@ -36,12 +36,12 @@ Both commands come from the `code-tograph` Python package, run through
 `uvx` with a pinned version (nothing to install by hand):
 
 ```
-uvx --from code-tograph==0.3.1 code-tograph ...         # build the graph + vault
-uvx --from code-tograph==0.3.1 code-tograph-query ...   # query it
+uvx --from code-tograph==0.3.2 code-tograph ...         # build the graph + vault
+uvx --from code-tograph==0.3.2 code-tograph-query ...   # query it
 ```
 
-Below, `CG` means `uvx --from code-tograph==0.3.1 code-tograph` and `CGQ`
-means `uvx --from code-tograph==0.3.1 code-tograph-query`.
+Below, `CG` means `uvx --from code-tograph==0.3.2 code-tograph` and `CGQ`
+means `uvx --from code-tograph==0.3.2 code-tograph-query`.
 
 If `uvx` is not found, tell the user code_tograph needs `uv`
 (https://docs.astral.sh/uv/getting-started/installation/) and stop; do not

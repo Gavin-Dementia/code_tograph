@@ -7,7 +7,7 @@ code_tograph reads your project through the compiler (libclang over
 `compile_commands.json`) and turns it into an interactive viewer, an
 [Obsidian](https://obsidian.md) vault, and answers Claude Code can query.
 
-![The viewer, opened on the changes since a git ref](docs/images/viewer-changes.png)
+![The viewer, opened on the changes since a git ref](https://raw.githubusercontent.com/Gavin-Dementia/code_tograph/main/docs/images/viewer-changes.png)
 
 <sub>The viewer on a Vulkan renderer: the paths from `main` to everything that
 changed since a commit open by themselves, changed functions are red, and a
@@ -17,8 +17,8 @@ function moved to another class is shown as *moved*.</sub>
 
 | | |
 |---|---|
-| **Call flow of any function**<br>What it calls, numbered in the order the calls run (right), and who calls it (left). Click `+` to open a level, double-click to follow a call. | ![Call flow of one function](docs/images/viewer-function.png) |
-| **Which folder calls which**<br>Folders as boxes with call counts; `↻` marks folders that call each other. The side panel lists a folder's interface: what other folders call in it. | ![Module view](docs/images/viewer-modules.png) |
+| **Call flow of any function**<br>What it calls, numbered in the order the calls run (right), and who calls it (left). Click `+` to open a level, double-click to follow a call. | ![Call flow of one function](https://raw.githubusercontent.com/Gavin-Dementia/code_tograph/main/docs/images/viewer-function.png) |
+| **Which folder calls which**<br>Folders as boxes with call counts; `↻` marks folders that call each other. The side panel lists a folder's interface: what other folders call in it. | ![Module view](https://raw.githubusercontent.com/Gavin-Dementia/code_tograph/main/docs/images/viewer-modules.png) |
 
 - **What changed**: since the last build or a git ref: functions added,
   modified, removed or *moved*, and the code that calls them.
@@ -79,21 +79,21 @@ uvx --from code-tograph code-tograph --build-dir build --vault ../my-vault --gls
 | what the project does, its design, docs, non-C++ code | **graphify** |
 
 code_tograph answers *where* and *who*, exactly, from the compiler; graphify
-answers *what* and *why*. More in [Setup](docs/setup.md#code_tograph-and-graphify).
+answers *what* and *why*. More in [Setup](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/setup.md#code_tograph-and-graphify).
 
 ## Documentation
 
 | Guide | Read it for |
 |---|---|
-| [Setup](docs/setup.md) | install, update, project settings (`.code_tograph.toml`), CMake hook, use without Claude |
-| [The viewer](docs/viewer.md) | everything the interactive page does: views, keys, colours |
-| [Queries](docs/queries.md) | every `code-tograph-query` command, naming functions, exit codes |
-| [Change tracking](docs/changes.md) | changes since the last build or a git ref, moved functions, what counts as a change |
-| [Modules](docs/modules.md) | how folders become modules, reading the `modules` output, cycles |
-| [The vault](docs/vault.md) | the Obsidian notes, flowcharts and canvases, keeping your own notes |
-| [Formulas](docs/formulas.md) | `@math` comments: syntax and where formulas show up |
-| [Known limits](docs/limits.md) | what static analysis cannot see, and workarounds |
-| [Design notes](docs/design.md) | how it works inside, for contributors |
+| [Setup](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/setup.md) | install, update, project settings (`.code_tograph.toml`), CMake hook, use without Claude |
+| [The viewer](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/viewer.md) | everything the interactive page does: views, keys, colours |
+| [Queries](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/queries.md) | every `code-tograph-query` command, naming functions, exit codes |
+| [Change tracking](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/changes.md) | changes since the last build or a git ref, moved functions, what counts as a change |
+| [Modules](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/modules.md) | how folders become modules, reading the `modules` output, cycles |
+| [The vault](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/vault.md) | the Obsidian notes, flowcharts and canvases, keeping your own notes |
+| [Formulas](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/formulas.md) | `@math` comments: syntax and where formulas show up |
+| [Known limits](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/limits.md) | what static analysis cannot see, and workarounds |
+| [Design notes](https://github.com/Gavin-Dementia/code_tograph/blob/main/docs/design.md) | how it works inside, for contributors |
 
 ## License
 
