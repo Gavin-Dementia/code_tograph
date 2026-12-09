@@ -112,3 +112,4 @@ def test_moved_functions_reach_the_viewer():
     assert moved == {draw: "likely moved from Old::draw"}
     html = (Path(__file__).parents[1] / "code_tograph" / "viewer.html").read_text(encoding="utf-8")
     assert "D.moved" in html
+    assert "(D.moved || {})[i] ? \"moved\" : \"added\"" in html  # the Changed list says moved

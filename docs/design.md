@@ -1,5 +1,8 @@
 # Design
 
+[← README](../README.md) · How code_tograph works inside, for contributors.
+For using it, start with the [guides](../README.md#documentation).
+
 ```
 compile_commands.json ─> cpp_extract (libclang) ─────┐
 shader dirs ───────────> glsl_extract (tree-sitter) ─┴─> Graph ─> dispatch ─> math_tags ─> graph.json

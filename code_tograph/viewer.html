@@ -511,7 +511,7 @@ $("info").addEventListener("click", e => { const li = e.target.closest("[data-go
 
 function itemHtml(i, why) {
   const tag = why === undefined ? (MCHG[i] ? `<span class="why" style="color:var(--chg)">${esc(MCHG[i])}</span>` : "")
-    : why === "a" || why === "m" ? `<span class="why">${why === "a" ? "added" : "modified"}</span>`
+    : why === "a" || why === "m" ? `<span class="why">${why === "a" ? ((D.moved || {})[i] ? "moved" : "added") : "modified"}</span>`
     : `<span class="why">${why ? "implicit" : "unused?"}</span>`;
   if (why === "a" || why === "m") why = undefined;
   const title = esc(N[i][LABEL]) + (why ? " \u2014 " + esc(why) : why === "" ? " \u2014 nothing in the parsed code calls it" : "");
