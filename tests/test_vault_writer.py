@@ -60,7 +60,7 @@ def test_layout(tmp_path: Path):
         "code/cpp/Buffer/Buffer.create(float).md",
         "code/cpp/_free/main.md",
         "code/external/vulkan/vkCmdDraw.md",
-        "modules/src (module).md",  # src/fr.cpp, src/b.cpp, src/main.cpp: one module
+        "modules/(root) (module).md",  # src/fr.cpp, src/b.cpp, src/main.cpp: right under src/
     }
 
 
@@ -81,7 +81,7 @@ tags: [cpp, FrameRenderer]
 
 `void FrameRenderer::init(VulkanContext *)`
 
-[open in VS Code](vscode://file/D:/Proj/src/fr.cpp:21) · `src/fr.cpp` L21-40 · module [[src (module)|src]] · class [[FrameRenderer]]
+[open in VS Code](vscode://file/D:/Proj/src/fr.cpp:21) · `src/fr.cpp` L21-40 · module [[(root) (module)|(root)]] · class [[FrameRenderer]]
 
 ## Calls (in order)
 1. [[Buffer.create(int)]] - L25, L27

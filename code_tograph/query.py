@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 
 from .config import find_config, load_config
 from .changes import affected, by_folder, git_changes, summary as change_summary
-from .modules import build_modules, change_counts, changed_label, depth_of
+from .modules import build_modules, change_counts, changed_label, cycles, depth_of, size_words
 from .analysis import class_fan_in, entry_points, fan_in, fan_out, never_called
 from .freshness import check
 from .diagrams import Diagrams
@@ -388,23 +388,42 @@ def cmd_modules(g: Graph, args, out) -> int:
     mods, of = build_modules(g, args.depth)
     chg = change_counts(g.meta.get("changes"), of, mods, args.depth or depth_of(g))
     names = Names(g)
-    print(f"{len(mods)} modules (folders, {args.depth or g.meta.get('module_depth') or 2} levels after src/ "
-          "or include/); -> calls into, <- called from", file=out)
+    label = lambda k: mods[k].label if k in mods else k
+
+    def listing(counts: dict, name=label, key=None) -> str:
+        items = sorted(((x, n) for x, n in counts.items() if n), key=key or (lambda kv: (-kv[1], kv[0])))
+        text = ", ".join(f"{name(x)} {n}" for x, n in items[:args.top])
+        return text + (f", ... {len(items) - args.top} more" if len(items) > args.top else "")
+
+    split = any(m.split for m in mods.values())
+    print(f"{len(mods)} modules (folders {args.depth or g.meta.get('module_depth') or 2} levels below src/ "
+          "or include/; (root) = files right in src/ or the project"
+          + ("; X.* = files X.h / X.cpp split off a large folder" if split else "")
+          + "); -> calls into, <- called from", file=out)
     for k, m in mods.items():
-        size = f"{len(m.functions)} fn" + (f", {len(m.classes)} class{'es' if len(m.classes) != 1 else ''}" if m.classes else "") + (
-            f", {len(m.shaders)} shaders" if m.shaders else "")
         mark = changed_label(chg.get(k))
-        print(f"{k}  ({size})" + (f"  [{mark}]" if mark else ""), file=out)
-        top = lambda c: ", ".join(f"{x} {n}" for x, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))[:args.top])
-        if m.uses:
-            print(f"  -> {top(m.uses)}" + (f", ... {len(m.uses) - args.top} more" if len(m.uses) > args.top else ""),
-                  file=out)
-        if m.used_by:
-            print(f"  <- {top(m.used_by)}" + (
-                f", ... {len(m.used_by) - args.top} more" if len(m.used_by) > args.top else ""), file=out)
+        print(f"{m.label}  ({size_words(m)})" + (f"  [{mark}]" if mark else ""), file=out)
+        if any(m.calls(x) for x in m.uses):
+            print(f"  -> {listing({x: m.calls(x) for x in m.uses})}", file=out)
+        if m.loads:
+            print(f"  loads: {listing(m.loads)}", file=out)
+        if any(m.called_by(x) for x in m.used_by):
+            print(f"  <- {listing({x: m.called_by(x) for x in m.used_by})}", file=out)
+        if m.loaded_by:
+            print(f"  <- loaded by {listing(m.loaded_by)}", file=out)
         if args.entry and m.entry:
-            ent = sorted(m.entry.items(), key=lambda kv: (-kv[1], names(kv[0])))[:args.top]
-            print("  called from outside: " + ", ".join(f"{names(x)} {n}" for x, n in ent), file=out)
+            by = lambda kv: (-kv[1], names(kv[0]))
+            called = {x: n for x, n in m.entry.items() if g.nodes[x].kind != "shader"}
+            loaded = {x: n for x, n in m.entry.items() if g.nodes[x].kind == "shader"}
+            if called:
+                print("  called from outside: " + listing(called, names, by), file=out)
+            if loaded:
+                print("  loaded from outside: " + listing(loaded, names, by), file=out)
+    cyc = cycles(mods)
+    if cyc:
+        text = "; ".join(f"{label(a)} -> {label(b)} {x}, back {y}" for a, b, x, y in cyc[:args.top])
+        print(f"cycles (modules calling each other): {text}" + (f"; ... {len(cyc) - args.top} more" if len(cyc) > args.top else ""),
+              file=out)
     return 0
 
 

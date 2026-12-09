@@ -266,7 +266,7 @@ If a function disappears but its note has your text, the note moves to
 | Command | Answers |
 |---|---|
 | `overview` | entry points, most-called functions, coordinators, classes, shaders |
-| `modules` | the skeleton: each module (folder) with its size, what it calls into and what calls it (`--entry` adds the functions other modules call) |
+| `modules` | the skeleton: each module (folder) with its size, what it calls into and what calls it, shader loads apart, and the modules calling each other (`--entry` adds the functions other modules call) |
 | `changes [--since <ref>]` | functions added / modified / removed since the previous build (or a git ref, against the work tree), by folder, and the unchanged functions calling them |
 | `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites; `callers` of a shader (`mesh.frag`, `shaders/mesh.frag`, `mesh.frag.spv` or `mesh.frag::main`) lists the C++ that loads it and the shaders that include it |
 | `members <Class>` | a class's methods with caller counts |

@@ -30,8 +30,8 @@ def module_of(file: str | None, depth: int = DEPTH) -> str | None:
     parts = list(PurePosixPath(file).parts[:-1])
     if parts and (parts[0].startswith("/") or ":" in parts[0]):
         return None  # outside the project
-    if len(parts) > 1 and parts[0].lower() in SOURCE_ROOTS:
-        parts = parts[1:]  # src/vulkan/x.cpp and include/vulkan/x.h -> vulkan
+    if parts and parts[0].lower() in SOURCE_ROOTS:
+        parts = parts[1:]  # src/vulkan/x.cpp and include/vulkan/x.h -> vulkan; src/main.cpp -> (root)
     if not parts:
         return TOP
     return "/".join(parts[:max(1, depth)])
@@ -47,6 +47,47 @@ class Module:
     uses: Counter = field(default_factory=Counter)      # module -> number of call / load edges
     used_by: Counter = field(default_factory=Counter)
     entry: Counter = field(default_factory=Counter)     # function -> callers from other modules
+    loads: Counter = field(default_factory=Counter)     # the shader-load part of ``uses``
+    loaded_by: Counter = field(default_factory=Counter)  # the shader-load part of ``used_by``
+    split: bool = False  # one file name (X.h / X.cpp) of a large folder, not a folder
+
+    @property
+    def label(self) -> str:
+        """``vulkan/VulkanContext.*`` for a module split off by file name, else the key."""
+        return f"{self.key}.*" if self.split else self.key
+
+    def calls(self, other: str) -> int:
+        return self.uses[other] - self.loads[other]
+
+    def called_by(self, other: str) -> int:
+        return self.used_by[other] - self.loaded_by[other]
+
+
+def edge_words(calls: int, loads: int) -> str:
+    """``2 calls``, ``1 shader load``, ``1 call, 3 shader loads``."""
+    parts = [f"{calls} call{'s' if calls != 1 else ''}" if calls else "",
+             f"{loads} shader load{'s' if loads != 1 else ''}" if loads else ""]
+    return ", ".join(x for x in parts if x)
+
+
+def size_words(m: Module, fn: str = "fn") -> str:
+    """``12 fn, 1 class, 2 shaders`` (zero counts left out)."""
+    parts = [f"{len(m.functions)} {fn}" if m.functions else "",
+             f"{len(m.classes)} class{'es' if len(m.classes) != 1 else ''}" if m.classes else "",
+             f"{len(m.shaders)} shader{'s' if len(m.shaders) != 1 else ''}" if m.shaders else ""]
+    return ", ".join(x for x in parts if x) or f"0 {fn}"
+
+
+def cycles(mods: dict[str, Module]) -> list[tuple[str, str, int, int]]:
+    """Pairs of modules calling each other: (a, b, calls a -> b, calls b -> a),
+    the heavier direction first (the other one is usually the edge to cut)."""
+    out = []
+    for a, m in mods.items():
+        for b in m.uses:
+            if a < b and b in mods and m.calls(b) and mods[b].calls(a):
+                x, y = m.calls(b), mods[b].calls(a)
+                out.append((a, b, x, y) if x >= y else (b, a, y, x))
+    return sorted(out, key=lambda t: (-(t[2] + t[3]), t[0], t[1]))
 
 
 def depth_of(g: Graph) -> int:
@@ -109,7 +150,7 @@ def build_modules(g: Graph, depth: int | None = None) -> tuple[dict[str, Module]
         key = split.get(n.file) or module_of(n.file, depth)
         if key is None:
             continue
-        m = mods.setdefault(key, Module(key))
+        m = mods.setdefault(key, Module(key, split=n.file in split))
         m.files.add(n.file)
         of[n.id] = key
         {"function": m.functions, "lambda": m.functions, "class": m.classes, "shader": m.shaders}[n.kind].append(n.id)
@@ -122,6 +163,9 @@ def build_modules(g: Graph, depth: int | None = None) -> tuple[dict[str, Module]
         mods[a].uses[b] += 1
         mods[b].used_by[a] += 1
         mods[b].entry[e.dst] += 1
+        if e.relation == "loads_shader":
+            mods[a].loads[b] += 1
+            mods[b].loaded_by[a] += 1
     return dict(sorted(mods.items())), of
 
 

@@ -18,7 +18,7 @@ from urllib.parse import quote
 
 from .analysis import entry_points, never_called
 from .changes import affected, by_folder, summary as change_summary
-from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label,
+from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label, edge_words,
                       depth_of, module_for, note_name as module_note)
 from .diagrams import DiagramOptions, Diagrams
 from .html_view import FILENAME as VIEWER, html_for_vault
@@ -254,10 +254,10 @@ class _Renderer:
         if chg:
             body += f"\n> [!warning] {chg} since {self.change_base} - see [[changes]].\n"
         body += self.section("Depends on (calls into)", [
-            f"- {self.module_link(k)} - {n} call{'s' if n != 1 else ''}"
+            f"- {self.module_link(k)} - {edge_words(m.calls(k), m.loads[k])}"
             for k, n in sorted(m.uses.items(), key=lambda kv: (-kv[1], kv[0]))])
         body += self.section("Used by", [
-            f"- {self.module_link(k)} - {n} call{'s' if n != 1 else ''}"
+            f"- {self.module_link(k)} - {edge_words(m.called_by(k), m.loaded_by[k])}"
             for k, n in sorted(m.used_by.items(), key=lambda kv: (-kv[1], kv[0]))])
         entry = sorted(m.entry.items(), key=lambda kv: (-kv[1], self.paths.get(kv[0], kv[0])))
         body += self.section("Called from other modules", [

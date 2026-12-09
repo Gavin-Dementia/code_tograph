@@ -12,7 +12,7 @@ def test_module_of():
     assert module_of("include/vulkan/frame/FrameRenderer.h") == "vulkan/frame"
     assert module_of("src/vulkan/frame/deep/x.cpp") == "vulkan/frame"
     assert module_of("src/vulkan/frame/deep/x.cpp", depth=3) == "vulkan/frame/deep"
-    assert module_of("src/main.cpp") == "src"
+    assert module_of("src/main.cpp") == "(root)"
     assert module_of("shaders/common/pbr.glsl") == "shaders/common"
     assert module_of("main.cpp") == "(root)"
     assert module_of("C:/sdk/include/vulkan.h") is None
@@ -67,7 +67,7 @@ def test_module_notes_and_query(tmp_path: Path, capsys):
     assert query(["--graph", str(tmp_path / "v"), "modules", "--entry"]) == 0
     out = capsys.readouterr().out
     assert "4 modules" in out
-    assert "vulkan/frame  (1 fn)\n  -> vulkan/device 2, shaders 1\n  <- core 1" in out
+    assert "vulkan/frame  (1 fn)\n  -> vulkan/device 2\n  loads: shaders 1\n  <- core 1" in out
     assert "called from outside: Device::get 2, Device::create 1" in out
 
 
@@ -127,3 +127,72 @@ def test_big_module_split_by_file_name():
     assert len(mods["big/Context"].functions) == 55 and mods["big/Context"].uses == {"big/Settings": 1}
     rec = {"items": [{"id": "gone", "status": "removed", "name": "Ctx::z", "file": "src/big/Context.cpp"}]}
     assert change_counts(rec, of, mods) == {"big/Context": {"removed": 1}}
+
+
+# --- S5 -----------------------------------------------------------------------
+
+def test_files_at_the_top_of_a_source_root_are_the_root_module():
+    assert module_of("src/main.cpp") == "(root)"
+    assert module_of("include/config.h") == "(root)"
+
+
+def test_shader_loads_are_counted_apart_from_calls():
+    mods, _ = build_modules(_graph())
+    assert mods["vulkan/frame"].loads == {"shaders": 1}
+    assert mods["shaders"].loaded_by == {"vulkan/frame": 1}
+    assert mods["vulkan/device"].loads == {}
+
+
+def test_modules_query_separates_loads_and_marks_file_modules(tmp_path: Path, capsys):
+    from code_tograph.modules import edge_words
+    assert edge_words(2, 0) == "2 calls" and edge_words(0, 1) == "1 shader load"
+    assert edge_words(1, 3) == "1 call, 3 shader loads"
+    g = _graph()
+    write_vault(g, tmp_path / "v")
+    capsys.readouterr()
+    assert query(["--graph", str(tmp_path / "v"), "modules", "--entry"]) == 0
+    out = capsys.readouterr().out
+    assert "vulkan/frame  (1 fn)\n  -> vulkan/device 2\n  loads: shaders 1\n  <- core 1" in out
+    assert "shaders  (1 shader)\n  <- loaded by vulkan/frame 1\n  loaded from outside: a.frag 1" in out
+    note = (tmp_path / "v" / "modules" / "vulkan.frame (module).md").read_text(encoding="utf-8")
+    assert "[[shaders (module)|shaders]] - 1 shader load" in note
+
+
+def _cycle_graph() -> Graph:
+    g = _graph()
+    g.add_node(Node("back", "function", "back", "src/vulkan/device/Device.cpp", 5, 6, attrs={"qualified": "Device::back"}))
+    g.add_edge(Edge("back", "calls", "app", [5]))
+    return g.finalize()
+
+
+def test_modules_query_lists_cycles_and_truncation(tmp_path: Path, capsys):
+    write_vault(_cycle_graph(), tmp_path / "v")
+    capsys.readouterr()
+    assert query(["--graph", str(tmp_path / "v"), "modules", "--entry", "--top", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "called from outside: Device::get 2, ... 1 more" in out
+    assert "cycles (modules calling each other): core -> vulkan/device 1, back 1" in out
+
+
+def test_modules_query_marks_split_file_modules(tmp_path: Path, capsys):
+    g = Graph(meta={"project_root": "D:/P"})
+    for k in range(61):
+        g.add_node(Node(f"a{k}", "function", f"a{k}", "include/big/Context.h", k + 1, k + 1, attrs={"qualified": f"C::a{k}"}))
+    g.add_node(Node("s", "function", "s", "include/big/Settings.h", 1, 1, attrs={"qualified": "S::s"}))
+    g.add_edge(Edge("a0", "calls", "s", [1]))
+    write_vault(g.finalize(), tmp_path / "v")
+    capsys.readouterr()
+    assert query(["--graph", str(tmp_path / "v"), "modules"]) == 0
+    out = capsys.readouterr().out
+    assert "big/Context.*  (61 fn)\n  -> big/Settings.* 1" in out
+    assert "X.* = files X.h / X.cpp split off a large folder" in out
+
+
+def test_cycles_put_the_heavier_direction_first():
+    from code_tograph.modules import cycles
+    g = _graph()
+    g.add_node(Node("b", "function", "b", "src/vulkan/device/Device.cpp", 10, 10, attrs={"qualified": "Device::b"}))
+    g.add_edge(Edge("b", "calls", "draw", [10]))
+    mods, _ = build_modules(g.finalize())
+    # frame -> device 2 calls, device -> frame 1: the heavier one first, whatever the names' order
+    assert cycles(mods) == [("vulkan/frame", "vulkan/device", 2, 1)]
