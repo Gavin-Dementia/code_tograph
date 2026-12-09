@@ -157,3 +157,91 @@ def test_git_mode_lists_a_deleted_function(cpp_project: Path, tmp_path: Path, ca
     assert _build(cpp_project, vault) == 0
     rc, out = _q(capsys, vault, "changes", "--since", "HEAD")
     assert rc == 0 and "- retired" in out and "1 removed" in out
+
+
+# --- S2: a git-mode record survives a build that changes nothing -------------
+
+def test_no_change_keeps_a_git_record_too():
+    a = _g({"f": (1, 2, "h")}, [])
+    a.meta["changes"] = rec = {"mode": "git", "base": "main (abc123)", "items": [
+        {"id": "f", "status": "modified", "name": "f", "file": "src/a.cpp", "line": 1}]}
+    assert build_changes(a, _g({"f": (1, 2, "h")}, [])) is rec
+
+
+# --- S3: methods defined inside a class body are indented ---------------------
+
+def test_removed_indented_definitions_in_a_class():
+    from code_tograph.changes import _removed_defs
+    assert _removed_defs("    bool rtShadowsActive() const") == "rtShadowsActive"
+    assert _removed_defs("    void reset() override {") == "reset"
+    assert _removed_defs("    explicit Foo(int x)") == "Foo"
+    # indented statements are not definitions
+    for not_a_def in ("    foo(a, b)", "    Foo bar(a,", "    return x(", "        else if (x)",
+                      "    VK_CHECK(vkCreate(a))", "    auto y = make("):
+        assert _removed_defs(not_a_def) is None, not_a_def
+
+
+def test_hunk_class_context_qualifies_an_indented_removed_method():
+    from code_tograph.changes import _parse_diff
+    text = ("diff --git a/include/F.h b/include/F.h\n--- a/include/F.h\n+++ b/include/F.h\n"
+            "@@ -20,4 +19,0 @@ class FrameRenderer\n"
+            "-    bool rtShadowsActive() const\n-    {\n-        return on;\n-    }\n")
+    _, _, removed = _parse_diff(text)
+    assert removed == [("include/F.h", "FrameRenderer::rtShadowsActive")]
+
+
+def test_git_mode_lists_an_inline_method_moved_out_of_a_class(cpp_project: Path, tmp_path: Path, capsys):
+    def git(*a):
+        subprocess.run(["git", "-C", str(cpp_project), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                       check=True, capture_output=True)
+    hdr = cpp_project / "src" / "renderer.h"
+    text = hdr.read_text(encoding="utf-8")
+    body = "    void drawShadows();\n    int legacyCount() const\n    {\n        return 7;\n    }\n"
+    hdr.write_text(text.replace("    void drawShadows();\n", body), encoding="utf-8")
+    assert "legacyCount" in hdr.read_text(encoding="utf-8")
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    hdr.write_text(text, encoding="utf-8")
+    vault = tmp_path / "v"
+    assert _build(cpp_project, vault) == 0
+    rc, out = _q(capsys, vault, "changes", "--since", "HEAD")
+    assert rc == 0 and "- FrameRenderer::legacyCount" in out, out
+
+
+# --- S4: comment-only edits are not code changes -------------------------------
+
+def test_body_hash_ignores_comments(tmp_path: Path):
+    from code_tograph.changes import add_body_hashes
+
+    def hash_of(src: str) -> str:
+        (tmp_path / "a.cpp").write_text(src, encoding="utf-8")
+        g = _g({"f": (1, src.count("\n"), "")}, [])
+        g.nodes["f"].attrs.pop("body_hash")
+        g.nodes["f"].file = "a.cpp"
+        add_body_hashes(g, tmp_path)
+        return g.nodes["f"].attrs["body_hash"]
+
+    base = hash_of("int f()\n{\n    return 1;\n}\n")
+    assert hash_of("int f()\n{\n    // @math cook-torrance\n    return 1; /* why */\n}\n") == base
+    assert hash_of("int f()\n{\n    /* a\n       b */\n    return 1;\n}\n") == base
+    assert hash_of("int f()\n{\n    return 2;\n}\n") != base
+    assert hash_of('int f()\n{\n    puts("// not a comment");\n    return 1;\n}\n') != \
+        hash_of('int f()\n{\n    puts("");\n    return 1;\n}\n')
+
+
+def test_comment_only_hunks_are_not_changes():
+    from code_tograph.changes import _diff_ranges
+    text = ("diff --git a/s/t.frag b/s/t.frag\n--- a/s/t.frag\n+++ b/s/t.frag\n"
+            "@@ -51,0 +52,1 @@ void main()\n+    // @math cook-torrance\n"
+            "@@ -60 +61 @@ void main()\n-    x = 1; // old\n+    x = 1; // new\n"
+            "@@ -70 +71 @@ void main()\n-    x = 1;\n+    x = 2;\n")
+    ranges, _ = _diff_ranges(text)
+    assert ranges == {"s/t.frag": [(71, 71, "mod")]}
+
+
+def test_hash_scheme_change_does_not_mark_everything_modified():
+    old = _g({"f": (1, 5, "old-scheme")}, [])
+    new = _g({"f": (1, 5, "new-scheme")}, [], meta={"generated_at": "T1", "hash_scheme": "code"})
+    rec = diff_graphs(old, new)
+    assert rec["items"] == [] and "hash" in rec.get("note", "")

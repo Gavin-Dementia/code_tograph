@@ -93,19 +93,24 @@ Rules naming nothing in the graph are warnings, not errors.
 
 ## Change tracking (`changes.py`)
 
-Every function and lambda gets `body_hash` (its source lines, trailing
-whitespace ignored, so moving it changes nothing). A build compares the new
+Every function and lambda gets `body_hash` (its source lines without
+comments, blank lines and trailing whitespace, so moving it or editing its
+comments changes nothing; `meta.hash_scheme` marks this, and a previous graph
+hashed another way only has its added / removed functions and calls compared). A build compares the new
 graph with the previous `graph.json`: added, removed, modified (body or
 callees changed, with the callees gained / lost). Lambda ids hold a line
 number, so lambdas are matched by parent, label (line numbers taken out) and
 rank instead; otherwise one inserted line would turn every lambda below it
 into "removed + added". The record goes to `graph.meta["changes"]`; a build
-with no change keeps the previous record, so highlights last until the code
-changes again. `changes_since = "<ref>"` (or `--since` on the query) maps
+with no change keeps the previous record (a `--changes-since` one too), so
+highlights last until the code changes again. `changes_since = "<ref>"` (or `--since` on the query) maps
 `git diff -U0 <ref>` hunks onto function line ranges instead: inserted lines
-covering a whole function make it "added", other overlaps "modified", and a
-removed line that starts a definition whose name the graph no longer has is
-"removed". Shown as `changes.md` (by folder, linked), a `#changed` tag and a
+covering a whole function make it "added", other overlaps "modified" (a
+hunk changing only comments or blank lines counts for nothing), and a removed
+line that starts a definition whose name the graph no longer has is
+"removed". An indented definition (a method in a class body) must hold its
+whole parameter list on the line, and is named after the class enclosing it in
+the file as it was at `<ref>`. Shown as `changes.md` (by folder, linked), a `#changed` tag and a
 callout on the notes, a badge in the viewer, and the `changes` query with the
 unchanged callers of what changed.
 

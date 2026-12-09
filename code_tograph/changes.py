@@ -41,9 +41,47 @@ def _tracked(n: Node) -> bool:
 # body hashes
 
 
+HASH_SCHEME = "code"  # body_hash ignores comments and blank lines
+
+
+def strip_comments(text: str) -> str:
+    """``text`` without C / C++ / GLSL comments (``//``, ``/* */``); string and
+    character literals are kept, and so are line breaks (line numbers stay)."""
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif c == "/" and nxt == "*":
+            j = text.find("*/", i + 2)
+            end = n if j < 0 else j + 2
+            out.append("\n" * text.count("\n", i, end) or " ")
+            i = end
+        elif c == '"' or (c == "'" and not (i and (text[i - 1].isalnum() or text[i - 1] == "_"))):
+            j = i + 1  # a literal (a ' right after a digit is a separator: 1'000)
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            out.append(text[i:j + 1])
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _code_lines(text: str) -> list[str]:
+    """Lines that carry code: comments removed, blank lines dropped."""
+    return [x.rstrip() for x in strip_comments(text).splitlines() if x.strip()]
+
+
 def add_body_hashes(g: Graph, root: Path | str) -> None:
-    """``body_hash`` on every defined function / lambda: its source lines,
-    trailing whitespace ignored, so moving a function does not change it."""
+    """``body_hash`` on every defined function / lambda: its source lines
+    without comments, blank lines and trailing whitespace, so moving a
+    function or editing its comments does not change it."""
+    g.meta["hash_scheme"] = HASH_SCHEME
     root = Path(root)
     cache: dict[str, list[str] | None] = {}
     for n in g.nodes.values():
@@ -58,7 +96,7 @@ def add_body_hashes(g: Graph, root: Path | str) -> None:
         lines = cache[n.file]
         if lines is None:
             continue
-        body = "\n".join(x.rstrip() for x in lines[n.line - 1:(n.end_line or n.line)])
+        body = "\n".join(_code_lines("\n".join(lines[n.line - 1:(n.end_line or n.line)])))
         n.attrs["body_hash"] = hashlib.sha1(body.encode("utf-8")).hexdigest()[:12]
 
 
@@ -117,6 +155,7 @@ def diff_graphs(old: Graph, new: Graph) -> dict:
             if e.relation in CALL_RELS:
                 out.setdefault(keys.get(e.src, e.src), set()).add(keys.get(e.dst, e.dst))
     hashes = any("body_hash" in n.attrs for n in old_f.values())
+    same_scheme = old.meta.get("hash_scheme") == new.meta.get("hash_scheme")
     items: list[dict] = []
     for key, n in new_f.items():
         if key not in old_f:
@@ -124,7 +163,7 @@ def diff_graphs(old: Graph, new: Graph) -> dict:
             continue
         o = old_f[key]
         before, after = out_old.get(key, set()), out_new.get(key, set())
-        body = (o.attrs.get("body_hash") is not None and n.attrs.get("body_hash") is not None
+        body = (same_scheme and o.attrs.get("body_hash") is not None and n.attrs.get("body_hash") is not None
                 and o.attrs["body_hash"] != n.attrs["body_hash"])
         if body or before != after:
             items.append(_item(nn, n, "modified",
@@ -137,6 +176,9 @@ def diff_graphs(old: Graph, new: Graph) -> dict:
     if old.meta.get("source_commit"):
         base += f" @ {old.meta['source_commit']}"
     rec = {"mode": "build", "base": f"previous build ({base})", "items": _sorted(items)}
+    if hashes and not same_scheme:
+        rec["note"] = ("the previous graph hashed function bodies differently (older version): only added / "
+                       "removed functions and changed calls are detected this time")
     if not hashes:
         rec["note"] = ("the previous graph has no body hashes (older version): only added / removed "
                        "functions and changed calls are detected this time")
@@ -152,13 +194,13 @@ def build_changes(old: Graph | None, new: Graph) -> dict | None:
     if rec["items"]:
         return rec
     prev = old.meta.get("changes")
-    return prev if prev and prev.get("mode") == "build" else None
+    return prev or None  # a --since record stays too: nothing it describes has changed
 
 
 # ---------------------------------------------------------------------------
 # git ref -> work tree
 
-_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+_HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)")
 
 
 def _git(root: Path, *args: str) -> tuple[int, str, str]:
@@ -170,19 +212,28 @@ def _git(root: Path, *args: str) -> tuple[int, str, str]:
     return r.returncode, r.stdout, r.stderr
 
 
-# a removed line that starts a function definition (unindented, no ';'):
+# a removed line that starts a function definition (no ';'):
 # "void Foo::bar(int x)", "static float helper(", "vec3 tonemap(vec3 c) {"
 _DEF_LINE = re.compile(r"^(?:[A-Za-z_][\w:<>,*&\s]*?[\s*&])?((?:[A-Za-z_]\w*::)*~?[A-Za-z_]\w*)\s*\([^;]*$")
+# indented (a method in a class body, a function in a namespace): the whole
+# parameter list on the line, so a statement split over lines is not taken
+# for one: "    bool active() const", "    void reset() override {", "    int n() { return n_; }"
+_INDENTED_DEF = re.compile(r"^\s+(?:[A-Za-z_][\w:<>,*&\s]*?[\s*&])?(~?[A-Za-z_]\w*)\s*\([^;()]*(?:\([^;()]*\)[^;()]*)*\)"
+                           r"\s*(?:const|volatile|override|final|noexcept|&&?|\s)*(?:->[^;{]*)?(?:\{.*)?$")
+_CLASS_HEAD = re.compile(r"^\s*(?:template\s*<.*>\s*)?(?:class|struct)\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)")
 CODE_EXTS = {".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp",
              ".glsl", ".vert", ".frag", ".comp", ".geom", ".tesc", ".tese", ".mesh", ".task",
              ".rgen", ".rchit", ".rahit", ".rmiss", ".rint", ".rcall"}
 _NOT_DEF = {"if", "for", "while", "switch", "return", "else", "do", "sizeof", "static_assert", "case",
-            "decltype", "alignof", "delete", "new", "throw", "using", "typedef", "define", "include"}
+            "decltype", "alignof", "delete", "new", "throw", "using", "typedef", "define", "include",
+            "co_return", "co_await", "co_yield"}
 
 
 def _removed_defs(line: str) -> str | None:
-    """Name of the function a removed diff line defines, else None."""
-    m = _DEF_LINE.match(line)
+    """Name of the function a removed diff line defines, else None. An
+    indented definition (a method in a class body) gives the bare name."""
+    indented = line[:1].isspace()
+    m = (_INDENTED_DEF if indented else _DEF_LINE).match(line)
     if not m or line.rstrip().endswith(";") or "=" in line.split("(")[0]:
         return None
     name = m.group(1)
@@ -194,30 +245,96 @@ def _removed_defs(line: str) -> str | None:
     return name
 
 
+def _class_head(line: str) -> str | None:
+    """``Foo`` for a line opening ``class Foo`` / ``struct Foo`` (not a
+    forward declaration, not ``enum class``)."""
+    m = _CLASS_HEAD.match(line)
+    if not m or "enum" in line.split(m.group(1))[0]:
+        return None
+    rest = line[m.end():]
+    if ";" in rest and ("{" not in rest or rest.index(";") < rest.index("{")):
+        return None
+    return m.group(1)
+
+
+def _enclosing_class(text: str, line: int) -> str | None:
+    """``Outer::Inner`` when line ``line`` (1-based) of ``text`` is inside a
+    class / struct body, else None. Braces are counted with comments removed."""
+    stack: list[str | None] = []
+    pending: str | None = None
+    for i, ln in enumerate(strip_comments(text).splitlines(), 1):
+        if i >= line:
+            break
+        head = _class_head(ln)
+        if head:
+            pending = head
+        for c in ln:
+            if c == "{":
+                stack.append(pending)
+                pending = None
+            elif c == "}":
+                if stack:
+                    stack.pop()
+            elif c == ";":
+                pending = None
+    names = [s for s in stack if s]
+    return "::".join(names) if names else None
+
+
 def _diff_ranges(text: str) -> tuple[dict[str, list[tuple[int, int, str]]], set[str]]:
     """``git diff -U0`` -> {path: [(start, end, kind)]}, new files. Ranges are
     in the new file's lines; kind: "add" (only new lines), "del" (lines
-    removed after ``start``), "mod" (lines replaced)."""
+    removed after ``start``), "mod" (lines replaced). A hunk that only
+    changes comments or blank lines is left out."""
     ranges, new_files, _ = _parse_diff(text)
     return ranges, new_files
 
 
-def _parse_diff(text: str):
-    """-> ranges, new files, [(old path, name)] of definitions on removed lines."""
+def _parse_diff(text: str, old_text=None):
+    """-> ranges, new files, [(old path, name)] of definitions on removed lines.
+    An indented definition is qualified by its class: from ``old_text(path)``
+    (the file as it was at the ref) when given, else from the hunk header."""
     ranges: dict[str, list[tuple[int, int, str]]] = {}
     new_files: set[str] = set()
     removed: list[tuple[str, str]] = []
     cur: str | None = None
     old: str | None = None
     was_new = False
-    in_hunk = False
+    hunk: dict | None = None  # the open hunk: its range, its - / + lines
+
+    def close() -> None:
+        nonlocal hunk
+        if hunk and hunk["range"] and _code_lines("\n".join(hunk["minus"])) != _code_lines("\n".join(hunk["plus"])):
+            ranges.setdefault(hunk["path"], []).append(hunk["range"])
+        hunk = None
+
+    olds: dict[str, str | None] = {}
+
+    def qualify(path: str, name: str, old_line: int, context: str) -> str:
+        cls = None
+        if old_text is not None:
+            if path not in olds:
+                olds[path] = old_text(path)
+            if olds[path] is not None:
+                cls = _enclosing_class(olds[path], old_line)
+        else:
+            cls = _class_head(context)
+        return f"{cls}::{name}" if cls else name
+
     for line in text.splitlines():
         if line.startswith("diff --git"):
-            in_hunk = False
-        elif line.startswith("-") and in_hunk and old and PurePosixPath(old).suffix.lower() in CODE_EXTS:
-            name = _removed_defs(line[1:])
-            if name:
-                removed.append((old, name))
+            close()
+        elif hunk is not None and line.startswith("-"):
+            hunk["minus"].append(line[1:])
+            if old and PurePosixPath(old).suffix.lower() in CODE_EXTS:
+                name = _removed_defs(line[1:])
+                if name:
+                    if "::" not in name and line[1:2].isspace():
+                        name = qualify(old, name, hunk["old_line"], hunk["context"])
+                    removed.append((old, name))
+            hunk["old_line"] += 1
+        elif hunk is not None and line.startswith("+"):
+            hunk["plus"].append(line[1:])
         elif line.startswith("--- "):
             p = line[4:].strip()
             was_new = p == "/dev/null"
@@ -228,17 +345,19 @@ def _parse_diff(text: str):
             if cur and was_new:
                 new_files.add(cur)
         elif line.startswith("@@") and (cur or old):
-            in_hunk = True
+            close()
             m = _HUNK.match(line)
-            if m and cur is None:
-                continue  # file deleted: only its removed lines matter
-            if m:
-                old_count = int(m.group(1) if m.group(1) is not None else 1)
-                start, count = int(m.group(2)), int(m.group(3) if m.group(3) is not None else 1)
-                if count == 0:
-                    ranges.setdefault(cur, []).append((start, start, "del"))  # deleted after `start`
-                else:
-                    ranges.setdefault(cur, []).append((start, start + count - 1, "add" if old_count == 0 else "mod"))
+            if not m:
+                continue
+            old_start, old_count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            start, count = int(m.group(3)), int(m.group(4) if m.group(4) is not None else 1)
+            rng = None  # file deleted: only its removed lines matter
+            if cur is not None:
+                rng = ((start, start, "del") if count == 0  # deleted after `start`
+                       else (start, start + count - 1, "add" if old_count == 0 else "mod"))
+            hunk = {"path": cur, "range": rng, "minus": [], "plus": [], "old_line": old_start,
+                    "context": m.group(5).strip()}
+    close()
     return ranges, new_files, removed
 
 
@@ -252,7 +371,12 @@ def git_changes(g: Graph, root: Path | str, ref: str) -> dict:
     rc, text, err = _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--relative", ref, "--")
     if rc != 0:
         raise ValueError(f"git diff {ref} failed: {err.strip()}")
-    ranges, new_files, removed_defs = _parse_diff(text)
+
+    def old_text(path: str) -> str | None:
+        rc, out, _ = _git(root, "show", f"{ref}:./{path}")
+        return out if rc == 0 else None
+
+    ranges, new_files, removed_defs = _parse_diff(text, old_text)
     rc, untracked, _ = _git(root, "ls-files", "--others", "--exclude-standard")
     if rc == 0:
         new_files |= {x.strip() for x in untracked.splitlines() if x.strip()}
@@ -281,18 +405,23 @@ def git_changes(g: Graph, root: Path | str, ref: str) -> dict:
     items = [i for i in items
              if not (g.nodes[i["id"]].kind == "lambda" and g.nodes[i["id"]].attrs.get("parent") in changed)]
     # deleted: a definition on a removed line whose name the graph no longer has
-    present = {n.attrs.get("qualified") or n.name for n in g.nodes.values() if _tracked(n)}
-    present |= {q.split("::")[-1] for q in present if "::" not in q}
+    qualified = {n.attrs.get("qualified") or n.name for n in g.nodes.values() if _tracked(n)}
+    present = set(qualified)
+    present |= {q.split("::")[-1] for q in qualified if "::" not in q}
+    # "Cls::m" from a class body also matches "ns::Cls::m"
+    present |= {q.split("::", k)[-1] for q in qualified for k in range(1, q.count("::"))}
+    short_in_file = {(n.file, n.name) for n in g.nodes.values() if _tracked(n)}
     seen = set()
     for path, name in removed_defs:
         if name in present or (path, name) in seen:
             continue
+        if "::" not in name and (path, name) in short_in_file:
+            continue  # a bare method name still defined in that file
         seen.add((path, name))
         items.append({"id": f"removed:{path}:{name}", "status": "removed", "name": name, "file": path,
                       "line": None})
     return {"mode": "git", "base": f"{ref} ({sha.strip()})", "items": _sorted(items),
-            "note": "deleted functions are read from the diff's removed lines (definitions starting a line); "
-                    "the default, build-to-build record finds them from the graph"}
+            "note": "removed functions are read from the diff's removed lines"}
 
 
 # ---------------------------------------------------------------------------
