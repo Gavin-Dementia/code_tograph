@@ -16,6 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .fileio import write_atomic
 from .model import Edge, Graph, Node
 
 DEFAULT_EXCLUDE = ("third_party", "out", "build")
@@ -559,10 +560,14 @@ def _source_hash(data: bytes) -> str:
     return hashlib.sha1(data.replace(b"\r\n", b"\n")).hexdigest()[:12]
 
 
-def _extractor_version() -> str:
-    """Hash of this module's source: editing the extractor invalidates the cache."""
+def _extractor_version(paths: list[Path] | None = None) -> str:
+    """Hash of the extractor's source and of the model it stores (the cache
+    holds ``Graph.to_dict()``): editing either invalidates the cache (U5)."""
+    if paths is None:
+        here = Path(__file__).parent
+        paths = [here / "cpp_extract.py", here / "model.py"]
     try:
-        return _source_hash(Path(__file__).read_bytes())
+        return _source_hash(b"".join(_source_hash(p.read_bytes()).encode() for p in paths))
     except OSError:
         return "unknown"
 
@@ -577,6 +582,35 @@ def _opts_key(opts: ExtractOptions) -> str:
 def _cache_path(cache_dir: Path, job: CompileJob, opts: ExtractOptions) -> Path:
     h = hashlib.sha1((job.key() + _opts_key(opts)).encode()).hexdigest()
     return cache_dir / f"{h}.json"
+
+
+def _cacheable(res: dict) -> bool:
+    """A failed parse is not kept, nor one missing a header: the missing
+    file is not among its deps, so adding it would not invalidate the
+    result and the error would stay (U6). Other errors come from the TU or
+    its tracked headers and go away when those change."""
+    return not res["failed"] and not any("file not found" in e for e in res["errors"])
+
+
+def _prune_cache(cache_dir: Path, keep: set[Path]) -> None:
+    """Drop cache files this build did not use: left by older versions or
+    options, they would pile up forever (O1)."""
+    for p in cache_dir.glob("*.json"):
+        if p not in keep:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+
+
+def _rel_inside(path: str, root: str) -> str | None:
+    """``path`` relative to ``root`` ("src/a.cpp"), None when outside. A
+    prefix test, not relpath, which raises across drives (U7)."""
+    r = os.path.normcase(os.path.normpath(root))
+    p = os.path.normpath(path)
+    if not os.path.normcase(p).startswith(r.rstrip(os.sep) + os.sep):
+        return None
+    return p[len(r.rstrip(os.sep)) + 1:].replace("\\", "/")
 
 
 def _cache_load(path: Path) -> dict | None:
@@ -646,9 +680,8 @@ def extract(build_dir: Path | str, opts: ExtractOptions, jobs: int | None = None
     compile_jobs = load_compile_commands(build_dir)
     todo: list[CompileJob] = []
     for j in compile_jobs:
-        r = os.path.relpath(j.file, str(opts.root)).replace("\\", "/")
-        inside = not r.startswith("../") and not os.path.isabs(r)
-        if inside and not any(p in opts.exclude for p in r.split("/")[:-1]) and opts.in_only(r):
+        r = _rel_inside(j.file, str(opts.root))
+        if r is not None and not any(p in opts.exclude for p in r.split("/")[:-1]) and opts.in_only(r):
             todo.append(j)
 
     report = ExtractReport()
@@ -675,9 +708,11 @@ def extract(build_dir: Path | str, opts: ExtractOptions, jobs: int | None = None
         fresh = [parse_tu(j, opts) for j in pending]
     for j, res in zip(pending, fresh):
         report.parsed += 1
-        if cdir and not res["failed"]:
-            _cache_path(cdir, j, opts).write_text(json.dumps(res), encoding="utf-8")
+        if cdir and _cacheable(res):
+            write_atomic(_cache_path(cdir, j, opts), json.dumps(res))
         results.append(res)
+    if cdir and not opts.only:  # a partial build cannot tell what the others need
+        _prune_cache(cdir, {_cache_path(cdir, j, opts) for j in todo})
 
     graph = Graph()
     for res in sorted(results, key=lambda r: r["file"]):

@@ -88,7 +88,7 @@ file is a change of signature, not a move.
   says it could not be recomputed.
 - A build that **does change code** replaces a git record with a
   build-to-build one, unless `changes_since` is set in the settings (then every
-  build compares with the ref).
+  build compares with the ref). The build says so when it does.
 
 ## Where changes show up
 

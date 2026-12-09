@@ -411,6 +411,23 @@ def test_git_mode_ignores_the_users_diff_prefix_settings(tmp_path: Path):
         assert got == {"f": "modified"}, key
 
 
+def test_a_build_that_replaces_a_git_record_says_so(cpp_project: Path, tmp_path: Path, capsys):
+    # U4: the replacement is documented, but a user rarely reads that first
+    _git_repo(cpp_project)
+    vault = tmp_path / "v"
+    assert _build(cpp_project, vault) == 0
+    assert _build(cpp_project, vault, "--changes-since", "HEAD") == 0
+    src = cpp_project / "src" / "context.cpp"
+    src.write_text(src.read_text(encoding="utf-8").replace("return 4;", "return 8;"), encoding="utf-8")
+    capsys.readouterr()
+    assert _build(cpp_project, vault) == 0
+    out = capsys.readouterr().out
+    assert "replaced the record since HEAD" in out and "changes_since" in out
+    capsys.readouterr()
+    assert _build(cpp_project, vault) == 0  # a build record replacing a build record: nothing to say
+    assert "replaced the record" not in capsys.readouterr().out
+
+
 def test_quoted_diff_paths_are_unquoted():
     from code_tograph.changes import _parse_diff
     q = r"\346\270\262\346\237\223/a\tb.cpp"  # 渲染/a<TAB>b.cpp, as git quotes it

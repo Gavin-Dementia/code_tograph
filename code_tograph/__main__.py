@@ -23,6 +23,7 @@ from .glsl_extract import GlslOptions, extract_glsl, link_shader_loads
 from .math_tags import apply_math_tags
 from .diagrams import DiagramOptions
 from .dispatch import apply_dispatch
+from .fileio import write_atomic
 from .freshness import snapshot
 from .model import Graph
 from .vault_writer import write_vault
@@ -201,9 +202,14 @@ def _changes(args: argparse.Namespace, graph: Graph, root: Path) -> dict | None:
         old = Graph.from_json(prev.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    old_rec = old.meta.get("changes") or {}
     rec = build_changes(old, graph)
     if rec is not None and rec is old.meta.get("changes") and rec.get("mode") == "git":
         rec = refresh_git_record(rec, graph, root)  # kept: redo it, the work tree or this version may differ
+    elif rec is not None and old_rec.get("mode") == "git":
+        # documented, but rarely read first (U4)
+        print(f"changes: replaced the record since {old_rec.get('ref') or old_rec.get('base')} with the "
+              "changes of this build; set changes_since in .code_tograph.toml to keep it")
     return rec
 
 
@@ -291,8 +297,7 @@ def run(args: argparse.Namespace) -> int:
 
     try:
         if args.graph_only:
-            args.graph_only.parent.mkdir(parents=True, exist_ok=True)
-            args.graph_only.write_text(graph.to_json(), encoding="utf-8")
+            write_atomic(args.graph_only, graph.to_json())
             wrote = ""
         else:
             opts = DiagramOptions(enabled=args.diagrams is not False,

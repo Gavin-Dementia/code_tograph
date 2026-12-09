@@ -261,3 +261,85 @@ def test_extractor_version_ignores_line_endings():
     from code_tograph.cpp_extract import _source_hash
     assert _source_hash(b"def f():\r\n    return 1\r\n") == _source_hash(b"def f():\n    return 1\n")
     assert _source_hash(b"return 1\n") != _source_hash(b"return 2\n")
+
+
+def test_a_full_build_prunes_cache_files_it_did_not_use(cpp_project: Path, tmp_path: Path):
+    # O1: every extractor change left a whole set of cache files behind
+    cache = tmp_path / "cache"
+    opts = ExtractOptions(root=cpp_project)
+    extract(cpp_project / "build", opts, jobs=1, cache_dir=cache)
+    (cache / "0123456789abcdef.json").write_text("{}", encoding="utf-8")  # an older version's
+    (cache / "notes.txt").write_text("not ours", encoding="utf-8")
+    _, r = extract(cpp_project / "build", opts, jobs=1, cache_dir=cache)
+    assert r.cached == 2
+    assert sorted(p.suffix for p in cache.iterdir()) == [".json", ".json", ".txt"]
+    # a partial build (--only) cannot tell what the others still need: keeps them
+    (cache / "0123456789abcdef.json").write_text("{}", encoding="utf-8")
+    extract(cpp_project / "build", ExtractOptions(root=cpp_project, only=["src/context.cpp"]), jobs=1,
+            cache_dir=cache)
+    assert (cache / "0123456789abcdef.json").exists()
+
+
+def test_extractor_version_covers_the_model_too(tmp_path: Path):
+    # U5: the cache stores Graph.to_dict(); a model.py change must invalidate it
+    from code_tograph.cpp_extract import _extractor_version
+    a, b = tmp_path / "a.py", tmp_path / "b.py"
+    a.write_text("x = 1\n")
+    b.write_text("y = 1\n")
+    v1 = _extractor_version([a, b])
+    b.write_text("y = 2\n")
+    assert _extractor_version([a, b]) != v1
+
+
+def test_a_tu_missing_a_header_is_not_cached(cpp_project: Path, tmp_path: Path):
+    # U6: the missing header is not among the deps, so adding it later would not
+    # invalidate a cached result and the error would stay
+    src = cpp_project / "src" / "context.cpp"
+    src.write_text('#include "later.h"\n' + src.read_text())
+    cache = tmp_path / "cache"
+    opts = ExtractOptions(root=cpp_project)
+    _, r1 = extract(cpp_project / "build", opts, jobs=1, cache_dir=cache)
+    assert any("later.h" in e for errs in r1.errors.values() for e in errs)
+    (cpp_project / "src" / "later.h").write_text("// now here\n")
+    _, r2 = extract(cpp_project / "build", opts, jobs=1, cache_dir=cache)
+    assert r2.parsed == 1 and not r2.errors
+
+
+def test_a_tu_with_other_errors_is_still_cached(cpp_project: Path, tmp_path: Path):
+    # other errors come from the TU or its (tracked) headers: caching is safe
+    src = cpp_project / "src" / "context.cpp"
+    src.write_text(src.read_text() + "\nint broken = no_such_name;\n")
+    cache = tmp_path / "cache"
+    opts = ExtractOptions(root=cpp_project)
+    _, r1 = extract(cpp_project / "build", opts, jobs=1, cache_dir=cache)
+    assert r1.errors
+    _, r2 = extract(cpp_project / "build", opts, jobs=1, cache_dir=cache)
+    assert r2.parsed == 0 and r2.errors == r1.errors
+
+
+def test_inside_root_does_not_fail_across_drives():
+    # U7: os.path.relpath raises ValueError for paths on another drive
+    import os
+    from code_tograph.cpp_extract import _rel_inside
+    root = os.path.abspath("proj")
+    assert _rel_inside(os.path.join(root, "src", "a.cpp"), root) == "src/a.cpp"
+    assert _rel_inside(os.path.abspath("other/a.cpp"), root) is None
+    assert _rel_inside(root + "2" + os.sep + "a.cpp", root) is None  # "proj2" is not inside "proj"
+    if os.name == "nt":
+        other = "C:\\vcpkg\\a.cpp" if not root.upper().startswith("C:") else "D:\\vcpkg\\a.cpp"
+        assert _rel_inside(other, root) is None
+
+
+def test_a_compile_command_on_another_drive_is_skipped(cpp_project: Path):
+    import json
+    import os
+    if os.name != "nt":
+        return
+    cc = cpp_project / "build" / "compile_commands.json"
+    entries = json.loads(cc.read_text())
+    drive = "C:" if not str(cpp_project).upper().startswith("C:") else "D:"
+    entries.append({"directory": drive + "\\elsewhere", "file": drive + "\\elsewhere\\x.cpp",
+                    "command": "cl /c " + drive + "\\elsewhere\\x.cpp"})
+    cc.write_text(json.dumps(entries))
+    _, r = _run(cpp_project)
+    assert r.parsed == 2

@@ -64,7 +64,10 @@ its inputs for freshness (see below).
   resolved by the GLSL step.
 - One process per translation unit, half the cores by default, below-normal
   priority. Results are cached per TU, keyed on the command, the mtimes of
-  the TU and every header it includes, and a hash of the extractor's source.
+  the TU and every header it includes, and a hash of the extractor's and the
+  model's source. A TU missing a header is not cached (the missing file is
+  not among its dependencies). A full build deletes the cache files it did
+  not use, so older versions' files do not pile up.
 - The PyPI libclang wheel is clang 18; MSVC STL headers from VS 2026 refuse
   clangs older than 22 (`STL1000`) and use `__builtin_verbose_trap`. For
   `cl` commands the tool adds `-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`
@@ -170,7 +173,9 @@ written); unattached tags and unknown refs are warnings.
 - A note is rewritten only if its text changed, and only if it carries
   `code_tograph: generated`. Text after `<!-- code_tograph:user -->` is
   carried over, following the node id if the note is renamed. A removed
-  function's note with user text moves to `_orphaned/`.
+  function's note with user text moves to `_orphaned/`, and so does any
+  other file found where a note is to be written. A UTF-8 BOM is accepted.
+  Files are written to a temporary file and then moved into place.
 - `.obsidian/graph.json` (arrows on, colour groups, externals hidden) is
   written once, only if missing.
 

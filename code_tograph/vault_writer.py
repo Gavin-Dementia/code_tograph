@@ -21,6 +21,7 @@ from .changes import affected, by_folder, explain, moved_words, summary as chang
 from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label, edge_words,
                       depth_of, module_for, note_name as module_note)
 from .diagrams import DiagramOptions, Diagrams
+from .fileio import write_atomic
 from .html_view import FILENAME as VIEWER, html_for_vault
 from .model import Graph, Node, site_label
 from .names import function_suffixes
@@ -590,9 +591,7 @@ def _write_if_changed(path: Path, text: str) -> bool:
             return False
     except (OSError, UnicodeDecodeError):
         pass
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+    write_atomic(path, text)  # graph.json cut short would break every query (U9)
     return True
 
 

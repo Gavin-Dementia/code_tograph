@@ -86,4 +86,5 @@ Anything you write below the `<!-- code_tograph:user -->` marker in a
 generated note is kept when the vault is regenerated. Only notes marked
 `code_tograph: generated` are ever rewritten or removed. If a function
 disappears but its note has your text, the note moves to `_orphaned/` instead
-of being deleted.
+of being deleted. A file of yours found where a note is to be written also
+moves to `_orphaned/`, unchanged, instead of being overwritten.

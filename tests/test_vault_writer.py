@@ -225,3 +225,21 @@ def test_an_unrecognised_file_in_the_way_is_moved_not_overwritten(tmp_path: Path
     assert kept.read_text(encoding="utf-8") == "# my own draw notes\n"
     assert r.orphaned == 1
     assert write_vault(g, tmp_path).orphaned == 0
+
+
+def test_an_interrupted_write_leaves_the_old_file(tmp_path: Path, monkeypatch):
+    # U9: graph.json cut short by Ctrl-C / power loss broke every query
+    import os
+    from code_tograph.fileio import write_atomic
+    p = tmp_path / "graph.json"
+    write_atomic(p, "old")
+
+    def boom(src, dst):
+        raise OSError("interrupted")
+    monkeypatch.setattr(os, "replace", boom)
+    try:
+        write_atomic(p, "new")
+    except OSError:
+        pass
+    assert p.read_text(encoding="utf-8") == "old"
+    assert [x.name for x in tmp_path.iterdir()] == ["graph.json"]  # no temp file left
