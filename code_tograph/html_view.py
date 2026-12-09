@@ -12,6 +12,7 @@ from importlib import resources
 from pathlib import Path
 
 from .analysis import entry_points, never_called
+from .changes import moved_words
 from .diagrams import Diagrams
 from .model import Graph, Node
 from .modules import build_modules, change_counts, changed_label, depth_of, layers, note_name
@@ -98,6 +99,7 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
     changes = {ix[i["id"]]: "a" if i["status"] == "added" else "m"
                for i in rec.get("items") or [] if i["status"] != "removed" and i["id"] in ix}
     removed = [[i["name"], i.get("file") or ""] for i in rec.get("items") or [] if i["status"] == "removed"]
+    moved = {ix[i["id"]]: moved_words(i) for i in rec.get("items") or [] if i.get("moved_from") and i["id"] in ix}
     # modules (folders) as extra nodes after the graph's: module -> module
     # "M" [count], module -> member "n", module -> function called from
     # other modules "e" [count]; member -> its module "n" (side panel only)
@@ -130,7 +132,7 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
         "entries": entries, "never": never, "classes": classes, "shaders": shaders,
         "start": ix.get(start) if start else None,
         "math": math,
-        "changes": changes, "removed": removed, "changeBase": rec.get("base", ""),
+        "changes": changes, "removed": removed, "moved": moved, "changeBase": rec.get("base", ""),
         "modules": [mod_ix[k] for k in order], "modChanges": mod_chg,
         "startModule": mod_ix.get(of.get(start)) if start else None,
     }

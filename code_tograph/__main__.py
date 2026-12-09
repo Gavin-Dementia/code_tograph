@@ -26,7 +26,7 @@ from .dispatch import apply_dispatch
 from .freshness import snapshot
 from .model import Graph
 from .vault_writer import write_vault
-from .changes import add_body_hashes, build_changes, git_changes, summary as change_summary
+from .changes import add_body_hashes, build_changes, git_changes, refresh_git_record, summary as change_summary
 
 KNOWN_LIMITS = [
     "Calls through function pointers / std::function are not resolved; lambdas show where they are registered "
@@ -201,7 +201,10 @@ def _changes(args: argparse.Namespace, graph: Graph, root: Path) -> dict | None:
         old = Graph.from_json(prev.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return build_changes(old, graph)
+    rec = build_changes(old, graph)
+    if rec is not None and rec is old.meta.get("changes") and rec.get("mode") == "git":
+        rec = refresh_git_record(rec, graph, root)  # kept: redo it, the work tree or this version may differ
+    return rec
 
 
 def run(args: argparse.Namespace) -> int:

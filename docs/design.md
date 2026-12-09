@@ -102,15 +102,24 @@ callees changed, with the callees gained / lost). Lambda ids hold a line
 number, so lambdas are matched by parent, label (line numbers taken out) and
 rank instead; otherwise one inserted line would turn every lambda below it
 into "removed + added". The record goes to `graph.meta["changes"]`; a build
-with no change keeps the previous record (a `--changes-since` one too), so
-highlights last until the code changes again. `changes_since = "<ref>"` (or `--since` on the query) maps
+with no change keeps the previous record, so highlights last until the
+code changes again; a kept `--changes-since` record is recomputed with its
+ref (stored as `ref`, with `made_at` and `version`), so it follows the work
+tree and the running version, and is kept marked `stale` when git can no
+longer answer. `changes_since = "<ref>"` (or `--since` on the query) maps
 `git diff -U0 <ref>` hunks onto function line ranges instead: inserted lines
 covering a whole function make it "added", other overlaps "modified" (a
 hunk changing only comments or blank lines counts for nothing), and a removed
 line that starts a definition whose name the graph no longer has is
 "removed". An indented definition (a method in a class body) must hold its
 whole parameter list on the line, and is named after the class enclosing it in
-the file as it was at `<ref>`. Shown as `changes.md` (by folder, linked), a `#changed` tag and a
+the file as it was at `<ref>`. In both modes, a function removed and one
+added with the same bare name in another class or file, that name removed
+once and added once, is one move: the added item gets `moved_from` and
+`same_body` (true / false when both body hashes are known, else unknown:
+shown as "likely moved"), and the removed item is dropped. The line saying
+what a record is (`explain()`) comes from its kind when shown, not from text
+stored in it. Shown as `changes.md` (by folder, linked), a `#changed` tag and a
 callout on the notes, a badge in the viewer, and the `changes` query with the
 unchanged callers of what changed.
 

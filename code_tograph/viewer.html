@@ -318,7 +318,7 @@ function nodeSvg(n, dir) {
   const cls = "nd" + (root ? " root" : "") + (k === "module" ? " mod" : "") + (chg ? " chgd" : "") + (n.i === st.sel && !root ? " sel" : "") + (n.cycle ? " cycle" : "");
   const num = n.num ? `<tspan class="num">${n.num}. </tspan>` : "";
   const hot = !n.open && (dir > 0 ? DOWN : UP).has(n.i);
-  const tip = esc(N[n.i][LABEL]) + (n.cnt ? ` — ${n.cnt} call${n.cnt > 1 ? "s" : ""} ${dir > 0 ? "into it" : "from it"}` : "") + (chg ? ` — ${chg === "a" ? "added" : chg === "m" ? "modified" : esc(chg)} since ${esc(D.changeBase || "")}` : "") + (k === "formula" && MATH[n.i] ? "\n" + esc(MATH[n.i][0]) : "") + (n.rel === "d" ? ` — ${INFERRED_TIP}` : "") + (n.open && n.hidden ? ` \u2014 ${n.hidden} hidden call${n.hidden > 1 ? "s" : ""} (getters / external)` : "") + (hot ? " — has changes further in: click + to open" : "");
+  const tip = esc(N[n.i][LABEL]) + (n.cnt ? ` — ${n.cnt} call${n.cnt > 1 ? "s" : ""} ${dir > 0 ? "into it" : "from it"}` : "") + (chg ? ` — ${chg === "a" ? "added" : chg === "m" ? "modified" : esc(chg)} since ${esc(D.changeBase || "")}${(D.moved || {})[n.i] ? ` (${esc(D.moved[n.i])})` : ""}` : "") + (k === "formula" && MATH[n.i] ? "\n" + esc(MATH[n.i][0]) : "") + (n.rel === "d" ? ` — ${INFERRED_TIP}` : "") + (n.open && n.hidden ? ` \u2014 ${n.hidden} hidden call${n.hidden > 1 ? "s" : ""} (getters / external)` : "") + (hot ? " — has changes further in: click + to open" : "");
   let s = `<g class="${cls}" data-key="${n.key}" data-i="${n.i}"><title>${tip}</title>` +
     `<rect class="box" x="${n.x}" y="${n.y - H / 2}" width="${n.w}" height="${H}" rx="6" style="stroke:${COLOR[k] || "var(--faint)"}"/>` +
     `<text x="${n.x + 12}" y="${n.y + 4.5}">${num}${esc(N[n.i][LABEL])}${n.cycle ? " ↻" : ""}${n.cnt ? `<tspan class="cnt">  ${n.cnt}×</tspan>` : ""}</text>` +
@@ -477,7 +477,7 @@ function mathHtml(j) {
 function info(i) {
   const n = N[i], parts = [];
   parts.push(`<h2>${esc(n[LABEL])}</h2><span class="kind">${esc(n[KIND])}</span>`);
-  if (CHG[i]) parts.push(`<div style="margin-top:6px;color:var(--chg)">● ${CHG[i] === "a" ? "Added" : "Modified"} since ${esc(D.changeBase || "")}</div>`);
+  if (CHG[i]) parts.push(`<div style="margin-top:6px;color:var(--chg)">● ${CHG[i] === "a" ? "Added" : "Modified"} since ${esc(D.changeBase || "")}${(D.moved || {})[i] ? ` — ${esc(D.moved[i])}` : ""}</div>`);
   if (MCHG[i]) parts.push(`<div style="margin-top:6px;color:var(--chg)">● ${esc(MCHG[i])} since ${esc(D.changeBase || "")}</div>`);
   if (n[SIG]) parts.push(`<div style="margin-top:8px"><code>${esc(n[SIG])}</code></div>`);
   const links = [];

@@ -553,10 +553,16 @@ def _parse_job(args: tuple[CompileJob, ExtractOptions]) -> dict:
 # cache
 
 
+def _source_hash(data: bytes) -> str:
+    """sha1 of source text with CRLF taken as LF, so a CRLF checkout and an LF
+    wheel of the same code agree."""
+    return hashlib.sha1(data.replace(b"\r\n", b"\n")).hexdigest()[:12]
+
+
 def _extractor_version() -> str:
     """Hash of this module's source: editing the extractor invalidates the cache."""
     try:
-        return hashlib.sha1(Path(__file__).read_bytes()).hexdigest()[:12]
+        return _source_hash(Path(__file__).read_bytes())
     except OSError:
         return "unknown"
 

@@ -1,0 +1,2 @@
+# keep LF in the repo and in checkouts (the parse cache hashes cpp_extract.py)
+*.py text eol=lf

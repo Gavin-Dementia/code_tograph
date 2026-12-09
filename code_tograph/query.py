@@ -22,7 +22,7 @@ from collections import deque
 from pathlib import Path, PurePosixPath
 
 from .config import find_config, load_config
-from .changes import affected, by_folder, git_changes, summary as change_summary
+from .changes import affected, by_folder, explain, git_changes, moved_words, summary as change_summary
 from .modules import build_modules, change_counts, changed_label, cycles, depth_of, size_words
 from .analysis import class_fan_in, entry_points, fan_in, fan_out, never_called
 from .freshness import check
@@ -447,8 +447,9 @@ def cmd_changes(g: Graph, args, out) -> int:
             return 1
     items = rec.get("items") or []
     print(change_summary(rec), file=out)
-    if rec.get("note"):
-        print(f"({rec['note']})", file=out)
+    why = explain(rec, live=bool(args.since))
+    if why:
+        print(f"({why})", file=out)
     shown = 0
     for folder, files in by_folder(items).items():
         n = sum(len(v) for v in files.values())
@@ -466,7 +467,8 @@ def cmd_changes(g: Graph, args, out) -> int:
                     calls.append("-" + ", -".join(i["calls_removed"]))
                 extra = f"  calls {'; '.join(calls)}" if calls else ""
                 at = f"  L{i['line']}" if i.get('line') else ''
-                print(f"    {_MARK[i['status']]} {i['name']}{at}{extra}", file=out)
+                mv = f"  ({moved_words(i)})" if i.get("moved_from") else ""
+                print(f"    {_MARK[i['status']]} {i['name']}{at}{mv}{extra}", file=out)
     if shown > args.limit:
         print(f"... {shown - args.limit} more (--limit)", file=out)
     if items:

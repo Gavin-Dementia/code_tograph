@@ -22,8 +22,10 @@ from __future__ import annotations
 import hashlib
 import re
 import subprocess
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+from . import __version__
 from .model import Graph, Node
 from .names import Names
 
@@ -175,6 +177,12 @@ def diff_graphs(old: Graph, new: Graph) -> dict:
     base = old.meta.get("generated_at") or "?"
     if old.meta.get("source_commit"):
         base += f" @ {old.meta['source_commit']}"
+    def same_body(r: dict, a: dict) -> bool | None:
+        x, y = old.nodes[r["id"]].attrs.get("body_hash"), new.nodes[a["id"]].attrs.get("body_hash")
+        return x == y if (same_scheme and x and y) else None
+
+    kinds = {**{k: v.kind for k, v in old.nodes.items()}, **{k: v.kind for k, v in new.nodes.items()}}
+    items = pair_moves(items, same_body, kinds)
     rec = {"mode": "build", "base": f"previous build ({base})", "items": _sorted(items)}
     if hashes and not same_scheme:
         rec["note"] = ("the previous graph hashed function bodies differently (older version): only added / "
@@ -420,11 +428,92 @@ def git_changes(g: Graph, root: Path | str, ref: str) -> dict:
         seen.add((path, name))
         items.append({"id": f"removed:{path}:{name}", "status": "removed", "name": name, "file": path,
                       "line": None})
-    return {"mode": "git", "base": f"{ref} ({sha.strip()})", "items": _sorted(items),
-            "note": "removed functions are read from the diff's removed lines"}
+    items = pair_moves(items, kinds={k: v.kind for k, v in g.nodes.items()})
+    return {"mode": "git", "ref": ref, "base": f"{ref} ({sha.strip()})", "items": _sorted(items),
+            "made_at": datetime.now().isoformat(timespec="seconds"), "version": __version__}
+
+
+def refresh_git_record(prev: dict, g: Graph, root: Path | str) -> dict:
+    """A ``--since`` record kept by a build: redone with the same ref, so it
+    follows the work tree and this version of the code. When git cannot
+    answer any more (ref gone), the old record, marked ``stale``."""
+    ref = prev.get("ref") or (prev.get("base") or "").split(" (")[0]
+    try:
+        return git_changes(g, root, ref)
+    except ValueError as e:
+        return {**prev, "ref": ref, "stale": str(e).splitlines()[0] if str(e) else "git failed"}
+
+
+GIT_REMOVED = "removed functions are read from the diff's removed lines"
+
+
+def _when(iso: str | None) -> str:
+    return (iso or "?")[:16].replace("T", " ")
+
+
+def explain(rec: dict, live: bool = False) -> str | None:
+    """The line saying what a record is, from its kind (not stored, so an
+    older record is described as this version sees it). ``live``: made just
+    now by ``changes --since``."""
+    if rec.get("mode") != "git":
+        return rec.get("note")
+    if live:
+        return GIT_REMOVED
+    ref = rec.get("ref") or (rec.get("base") or "?").split(" (")[0]
+    if rec.get("stale"):
+        return (f"since {ref}: could not be recomputed at the last build ({rec['stale']}); "
+                f"this is the record made {_when(rec.get('made_at'))}")
+    if not rec.get("made_at"):
+        return f"since {ref}: made by an older version; the next build recomputes it"
+    return f"since {ref}, recomputed at each build (last: {_when(rec.get('made_at'))}); {GIT_REMOVED}"
 
 
 # ---------------------------------------------------------------------------
+
+
+def _split_name(name: str) -> tuple[str, str]:
+    """``A::B::f(int)`` -> (``A::B``, ``f``)."""
+    q = name.split("(")[0]
+    return (q.rsplit("::", 1)[0], q.rsplit("::", 1)[1]) if "::" in q else ("", q)
+
+
+def pair_moves(items: list[dict], same_body=None, kinds: dict[str, str] | None = None) -> list[dict]:
+    """A removed and an added function with the same bare name, in another
+    class or file, read as one move: the added item gets ``moved_from`` (and
+    ``same_body``: True / False, None when unknown), the removed one goes.
+    Only when that name is removed once and added once; a different
+    signature in the same class and file is not a move."""
+    def fn(i: dict) -> bool:
+        return (kinds or {}).get(i["id"], "function") == "function"
+
+    rem: dict[str, list[dict]] = {}
+    add: dict[str, list[dict]] = {}
+    for i in items:
+        if i["status"] in ("removed", "added") and fn(i):
+            (rem if i["status"] == "removed" else add).setdefault(_split_name(i["name"])[1], []).append(i)
+    gone: set[int] = set()
+    out = []
+    for i in items:
+        if i["status"] == "added" and fn(i):
+            short = _split_name(i["name"])[1]
+            r = rem.get(short, [])
+            if len(r) == 1 and len(add[short]) == 1 and (
+                    _split_name(r[0]["name"])[0] != _split_name(i["name"])[0] or r[0].get("file") != i.get("file")):
+                i = {**i, "moved_from": r[0]["name"], "moved_from_file": r[0].get("file"),
+                     "same_body": same_body(r[0], i) if same_body else None}
+                gone.add(id(r[0]))
+        out.append(i)
+    return [i for i in out if id(i) not in gone]
+
+
+def moved_words(i: dict) -> str:
+    """``moved from A::f, same body`` / ``likely moved from A::f[, body changed]``;
+    "likely" unless the code is known to be the same."""
+    if not i.get("moved_from"):
+        return ""
+    if i.get("same_body") is True:
+        return f"moved from {i['moved_from']}, same body"
+    return f"likely moved from {i['moved_from']}" + (", body changed" if i.get("same_body") is False else "")
 
 
 def _sorted(items: list[dict]) -> list[dict]:
@@ -474,6 +563,7 @@ def summary(rec: dict) -> str:
     items = rec.get("items") or []
     counts = {s: sum(1 for i in items if i["status"] == s) for s in STATUS_ORDER}
     folders = len({folder_of(i.get("file")) for i in items})
-    parts = [f"{c} {s}" for s, c in counts.items() if c]
+    moved = sum(1 for i in items if i.get("moved_from"))
+    parts = [f"{c} {s}" + (f" ({moved} moved)" if s == "added" and moved else "") for s, c in counts.items() if c]
     return (", ".join(parts) or "no changes") + (f" in {folders} folder{'s' if folders != 1 else ''}"
                                                  if items else "") + f" since {rec.get('base', '?')}"

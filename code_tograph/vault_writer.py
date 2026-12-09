@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
 from .analysis import entry_points, never_called
-from .changes import affected, by_folder, summary as change_summary
+from .changes import affected, by_folder, explain, moved_words, summary as change_summary
 from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label, edge_words,
                       depth_of, module_for, note_name as module_note)
 from .diagrams import DiagramOptions, Diagrams
@@ -204,6 +204,8 @@ class _Renderer:
             return ""
         what = "Added" if i["status"] == "added" else "Modified"
         lines = [f"\n> [!warning] {what} since {self.change_base}"]
+        if i.get("moved_from"):
+            lines.append(f"> {moved_words(i)} (`{i.get('moved_from_file')}`)")
         if i.get("calls_added"):
             lines.append("> now also calls: " + ", ".join(f"`{x}`" for x in i["calls_added"]))
         if i.get("calls_removed"):
@@ -463,8 +465,8 @@ class _Renderer:
         if not rec:
             return fm + body + "No change record yet: the next build that replaces this graph makes one.\n"
         body += f"{change_summary(rec)}.\n"
-        if rec.get("note"):
-            body += f"\n> {rec['note']}\n"
+        if explain(rec):
+            body += f"\n> {explain(rec)}\n"
         body += ("\nChanged notes are tagged `#changed` (coloured in Graph view) and start with an "
                  "*Added* / *Modified* callout; the viewer marks their boxes.\n")
         mark = {"added": "added", "modified": "modified", "removed": "removed"}
@@ -481,6 +483,8 @@ class _Renderer:
                         calls.append("calls +" + ", +".join(f"`{x}`" for x in i["calls_added"]))
                     if i.get("calls_removed"):
                         calls.append("calls -" + ", -".join(f"`{x}`" for x in i["calls_removed"]))
+                    if i.get("moved_from"):
+                        calls.insert(0, moved_words(i))
                     body += f"- **{mark[i['status']]}** {who}" + (f" L{i['line']}" if i.get('line') else "") + (
                         f" ({'; '.join(calls)})" if calls else "") + "\n"
         aff = affected(self.g, items)

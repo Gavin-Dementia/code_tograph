@@ -254,3 +254,10 @@ def test_split_windows_command():
     cmd = r'C:\PROGRA~1\cl.exe /nologo "-IC:\My Dir\inc" /DMSG=\"hi\" -c C:\p\a.cpp'
     assert split_windows_command(cmd) == [
         r"C:\PROGRA~1\cl.exe", "/nologo", r"-IC:\My Dir\inc", '/DMSG="hi"', "-c", r"C:\p\a.cpp"]
+
+
+def test_extractor_version_ignores_line_endings():
+    # a CRLF checkout (editable install) and an LF wheel must share the parse cache
+    from code_tograph.cpp_extract import _source_hash
+    assert _source_hash(b"def f():\r\n    return 1\r\n") == _source_hash(b"def f():\n    return 1\n")
+    assert _source_hash(b"return 1\n") != _source_hash(b"return 2\n")

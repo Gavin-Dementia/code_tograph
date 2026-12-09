@@ -245,3 +245,127 @@ def test_hash_scheme_change_does_not_mark_everything_modified():
     new = _g({"f": (1, 5, "new-scheme")}, [], meta={"generated_at": "T1", "hash_scheme": "code"})
     rec = diff_graphs(old, new)
     assert rec["items"] == [] and "hash" in rec.get("note", "")
+
+
+# --- T1 / T4: a kept --since record is recomputed, and described by its kind --
+
+def _git_repo(cpp_project: Path):
+    def git(*a):
+        subprocess.run(["git", "-C", str(cpp_project), "-c", "user.email=t@t", "-c", "user.name=t", *a],
+                       check=True, capture_output=True)
+    git("init", "-q")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    return git
+
+
+def test_git_record_holds_its_ref_and_maker(cpp_project: Path, tmp_path: Path):
+    from code_tograph import __version__
+    _git_repo(cpp_project)
+    vault = tmp_path / "v"
+    assert _build(cpp_project, vault) == 0
+    g = Graph.from_json((vault / "graph.json").read_text(encoding="utf-8"))
+    rec = git_changes(g, cpp_project, "HEAD")
+    assert rec["ref"] == "HEAD" and rec["version"] == __version__ and rec["made_at"]
+    assert "note" not in rec  # described when shown, from its kind (T4)
+
+
+def test_a_kept_git_record_is_recomputed_by_the_next_build(cpp_project: Path, tmp_path: Path, capsys):
+    _git_repo(cpp_project)
+    vault = tmp_path / "v"
+    assert _build(cpp_project, vault) == 0
+    assert _build(cpp_project, vault, "--changes-since", "HEAD") == 0
+    # a stale record, as an older version made it
+    path = vault / "graph.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["changes"] = {"mode": "git", "base": "HEAD (0000000)", "note": "old wording", "items": [
+        {"id": "x", "status": "removed", "name": "Ghost::fn", "file": "src/ghost.cpp", "line": None}]}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert _build(cpp_project, vault) == 0  # no code change: the record is redone since HEAD
+    rc, out = _q(capsys, vault, "changes")
+    assert "Ghost" not in out and "old wording" not in out
+    assert out.startswith("no changes since HEAD (")
+    assert "recomputed at each build" in out
+
+
+def test_a_kept_git_record_whose_ref_is_gone_says_so(cpp_project: Path, tmp_path: Path, capsys):
+    _git_repo(cpp_project)
+    vault = tmp_path / "v"
+    assert _build(cpp_project, vault) == 0
+    path = vault / "graph.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["changes"] = {"mode": "git", "ref": "no-such-branch", "base": "no-such-branch (abc1234)",
+                               "made_at": "2026-01-01T00:00:00", "items": [
+        {"id": "x", "status": "modified", "name": "Kept::fn", "file": "src/k.cpp", "line": 3}]}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert _build(cpp_project, vault) == 0
+    rc, out = _q(capsys, vault, "changes")
+    assert "Kept::fn" in out and "could not be recomputed" in out and "2026-01-01" in out
+
+
+def test_explain_follows_the_record_kind():
+    from code_tograph.changes import explain
+    assert explain({"mode": "build", "items": []}) is None
+    assert explain({"mode": "build", "note": "older graph", "items": []}) == "older graph"
+    git = explain({"mode": "git", "ref": "main", "made_at": "2026-12-09T10:00:00", "items": []})
+    assert "since main" in git and "recomputed at each build" in git and "2026-12-09 10:00" in git
+    assert "removed functions are read from the diff" in git
+    assert explain({"mode": "git", "ref": "main", "items": []}, live=True) == \
+        "removed functions are read from the diff's removed lines"
+
+
+# --- T3: a function moved to another class / file -------------------------------
+
+def _fn(g: Graph, nid: str, q: str, file: str, h: str):
+    g.add_node(Node(nid, "function", q.split("::")[-1], file, 1, 3, attrs={"qualified": q, "params": [], "body_hash": h}))
+
+
+def test_build_diff_pairs_a_moved_function():
+    old, new = Graph(meta={"generated_at": "T0"}), Graph(meta={"generated_at": "T1"})
+    _fn(old, "F:rt", "FrameRenderer::rtGiActive", "include/F.h", "h1")
+    _fn(old, "F:sh", "FrameRenderer::rtShadowsActive", "include/F.h", "h2")
+    _fn(old, "F:init", "FrameRenderer::init", "src/F.cpp", "h3")
+    _fn(new, "V:rt", "VulkanContext::rtGiActive", "include/V.h", "h1")
+    _fn(new, "V:sh", "VulkanContext::rtShadowsActive", "include/V.h", "h2-edited")
+    _fn(new, "D:init", "DebugPanels::init", "src/D.cpp", "h9")
+    _fn(new, "E:init", "Editor::init", "src/E.cpp", "h8")  # two new init(): no pairing
+    rec = diff_graphs(old.finalize(), new.finalize())
+    by = {i["name"]: i for i in rec["items"]}
+    assert by["VulkanContext::rtGiActive"]["moved_from"] == "FrameRenderer::rtGiActive"
+    assert by["VulkanContext::rtGiActive"]["same_body"] is True
+    assert by["VulkanContext::rtShadowsActive"]["same_body"] is False
+    assert "FrameRenderer::rtGiActive" not in by and "FrameRenderer::rtShadowsActive" not in by
+    assert by["FrameRenderer::init"]["status"] == "removed" and "moved_from" not in by["DebugPanels::init"]
+    from code_tograph.changes import summary
+    assert summary(rec).startswith("4 added (2 moved), 1 removed")
+
+
+def test_same_class_and_file_is_not_a_move():
+    from code_tograph.changes import pair_moves
+    items = [{"id": "a", "status": "removed", "name": "Buffer::create(int)", "file": "src/b.cpp", "line": 3},
+             {"id": "b", "status": "added", "name": "Buffer::create(float)", "file": "src/b.cpp", "line": 3}]
+    assert pair_moves(items) == items
+
+
+def test_git_mode_pairs_a_method_moved_between_classes(cpp_project: Path, tmp_path: Path, capsys):
+    git = _git_repo(cpp_project)
+    hdr = cpp_project / "src" / "renderer.h"
+    text = hdr.read_text(encoding="utf-8")
+    method = "    int legacyCount() const\n    {\n        return 7;\n    }\n"
+    hdr.write_text(text.replace("    void drawShadows();\n", "    void drawShadows();\n" + method), encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "method in FrameRenderer")
+    moved = hdr.read_text(encoding="utf-8").replace(method, "")
+    moved = moved.replace("class Buffer {\npublic:\n", "class Buffer {\npublic:\n" + method)
+    hdr.write_text(moved, encoding="utf-8")
+    vault = tmp_path / "v"
+    assert _build(cpp_project, vault) == 0
+    rc, out = _q(capsys, vault, "changes", "--since", "HEAD")
+    assert "+ Buffer::legacyCount" in out and "(likely moved from FrameRenderer::legacyCount)" in out, out
+    assert "- FrameRenderer::legacyCount" not in out
+
+
+def test_explain_an_old_git_record_without_a_timestamp():
+    from code_tograph.changes import explain
+    text = explain({"mode": "git", "base": "main (abc)", "items": []})
+    assert "made by an older version" in text and "next build recomputes it" in text and "?" not in text

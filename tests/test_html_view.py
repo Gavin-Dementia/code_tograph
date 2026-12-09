@@ -97,3 +97,18 @@ def test_modules_reach_the_viewer():
     assert [dev, "n"] in d["L"][get]
     assert d["modChanges"][dev] == "2 changed (1 modified, 1 removed)"
     assert d["startModule"] in (None, mods["core"])
+
+
+def test_moved_functions_reach_the_viewer():
+    from tests.test_modules import _graph as mod_graph
+    g = mod_graph()
+    g.meta["changes"] = {"mode": "git", "ref": "HEAD", "base": "HEAD (abc)", "items": [
+        {"id": "draw", "status": "added", "name": "Renderer::draw", "file": "src/vulkan/frame/Renderer.cpp",
+         "line": 1, "moved_from": "Old::draw", "moved_from_file": "src/old.cpp", "same_body": None}]}
+    d = _data(g)
+    draw = next(i for i, n in enumerate(d["nodes"]) if n[0] == "Renderer::draw")
+    assert d["changes"][draw] == "a"
+    moved = {int(k): v for k, v in d["moved"].items()}
+    assert moved == {draw: "likely moved from Old::draw"}
+    html = (Path(__file__).parents[1] / "code_tograph" / "viewer.html").read_text(encoding="utf-8")
+    assert "D.moved" in html
