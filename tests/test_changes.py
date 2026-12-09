@@ -397,6 +397,20 @@ def test_git_mode_sees_files_with_non_ascii_paths(tmp_path: Path):
     assert got == {"f": "modified", "g": "added"}
 
 
+def test_git_mode_ignores_the_users_diff_prefix_settings(tmp_path: Path):
+    # U2: diff.mnemonicPrefix gives "c/" / "w/", diff.noprefix gives none
+    for key in ("diff.mnemonicPrefix", "diff.noprefix"):
+        root = tmp_path / key
+        # a real folder named "a" would be cut to "foo.cpp" if a missing prefix were assumed
+        _plain_repo(root, {"a/foo.cpp": "int f()\n{\n    return 1;\n}\n"})
+        subprocess.run(["git", "-C", str(root), "config", key, "true"], check=True)
+        (root / "a/foo.cpp").write_text("int f()\n{\n    return 2;\n}\n", encoding="utf-8")
+        g = Graph()
+        g.add_node(Node("F:f", "function", "f", "a/foo.cpp", 1, 4, attrs={"qualified": "f"}))
+        got = {i["name"]: i["status"] for i in git_changes(g.finalize(), root, "HEAD")["items"]}
+        assert got == {"f": "modified"}, key
+
+
 def test_quoted_diff_paths_are_unquoted():
     from code_tograph.changes import _parse_diff
     q = r"\346\270\262\346\237\223/a\tb.cpp"  # 渲染/a<TAB>b.cpp, as git quotes it

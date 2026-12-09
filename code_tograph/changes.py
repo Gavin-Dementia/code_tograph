@@ -403,7 +403,9 @@ def git_changes(g: Graph, root: Path | str, ref: str) -> dict:
     rc, sha, err = _git(root, "rev-parse", "--short", ref)
     if rc != 0:
         raise ValueError(f"git cannot resolve '{ref}' in {root}: {err.strip() or 'not a git repository?'}")
-    rc, text, err = _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--relative", ref, "--")
+    # fixed a/ b/ prefixes: the user's diff.mnemonicPrefix / diff.noprefix would change them (U2)
+    rc, text, err = _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff", "--relative",
+                         "--src-prefix=a/", "--dst-prefix=b/", ref, "--")
     if rc != 0:
         raise ValueError(f"git diff {ref} failed: {err.strip()}")
 
