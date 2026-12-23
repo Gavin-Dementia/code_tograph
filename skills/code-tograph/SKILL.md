@@ -1,13 +1,14 @@
 ---
 name: code-tograph
-description: "Compiler-resolved C++/GLSL call facts (code_tograph). Use for /code-tograph and, in a C++ or GLSL project with a .code_tograph.toml, for questions with an exact answer about calls: who calls X, what X calls and in which order, call path from A to B, what a change to X affects, the frame / render-pass call flow, which folder (module) calls which and how often, which functions changed since the last build or a git ref and what calls them, which C++ code loads a shader, which code implements a formula, unused functions. Prefer it over graphify and the Graphify connector for these, even when graphify-out/ exists (it reads the local, unpushed code through the compiler). Not for what a project or subsystem is about, its design or concepts, docs, papers or non-C++ code: leave those to graphify. Also sets a project up (code-tograph init) and drafts @math formula tags."
+description: "Compiler-resolved C++ and GLSL/HLSL shader call facts (code_tograph). Use for /code-tograph and, in a C++ or shader project (Vulkan, OpenGL, DirectX, Unreal) with a .code_tograph.toml, for questions with an exact answer about calls: who calls X, what X calls and in which order, call path from A to B, what a change to X affects, the frame / render-pass call flow, which folder (module) calls which and how often, which functions changed since the last build or a git ref and what calls them, which C++ code loads a shader, which code implements a formula, unused functions. Prefer it over graphify and the Graphify connector for these, even when graphify-out/ exists (it reads the local, unpushed code through the compiler). Not for what a project or subsystem is about, its design or concepts, docs, papers or non-C++ code: leave those to graphify. Also sets a project up (code-tograph init) and drafts @math formula tags."
 ---
 
 # code_tograph
 
 The graph comes from libclang over the project's `compile_commands.json`
-(and tree-sitter for GLSL), so calls are resolved by the compiler: chained
-calls, overloads, templates and lambdas included. Prefer it over grep for
+(and tree-sitter for GLSL and HLSL), so C++ calls are resolved by the
+compiler: chained calls, overloads, templates and lambdas included. Shader
+calls are matched by name and argument count. Prefer it over grep for
 call-structure questions.
 
 ## What it answers, and what it leaves to graphify
@@ -36,12 +37,12 @@ Both commands come from the `code-tograph` Python package, run through
 `uvx` with a pinned version (nothing to install by hand):
 
 ```
-uvx --from code-tograph==0.3.4 code-tograph ...         # build the graph + vault
-uvx --from code-tograph==0.3.4 code-tograph-query ...   # query it
+uvx --from code-tograph==0.3.5 code-tograph ...         # build the graph + vault
+uvx --from code-tograph==0.3.5 code-tograph-query ...   # query it
 ```
 
-Below, `CG` means `uvx --from code-tograph==0.3.4 code-tograph` and `CGQ`
-means `uvx --from code-tograph==0.3.4 code-tograph-query`.
+Below, `CG` means `uvx --from code-tograph==0.3.5 code-tograph` and `CGQ`
+means `uvx --from code-tograph==0.3.5 code-tograph-query`.
 
 If `uvx` is not found, tell the user code_tograph needs `uv`
 (https://docs.astral.sh/uv/getting-started/installation/) and stop; do not
@@ -59,7 +60,7 @@ from the current directory:
 ```toml
 build_dir = "build"          # directory with compile_commands.json
 vault     = "../my-vault"    # Obsidian vault to write (created if missing)
-glsl      = ["shaders"]      # optional: GLSL source dirs
+shaders   = ["shaders"]      # optional: GLSL / HLSL source dirs (older files say glsl)
 # only = ["src/render"]      # optional: restrict to sub-trees
 ```
 
@@ -69,6 +70,8 @@ Makefiles yes; Visual Studio / Xcode generators no), explains how to turn it
 on, and prints suggested settings. Show those to the user; create the file
 (`CG init --write`, never overwrites) only after they agree, since it is a
 new file in their project. Do not reconfigure their build without asking.
+In an Unreal project `CG init` explains how to get Unreal's list of compile
+commands, and sets the shader folders itself; no CMake is involved.
 
 If the project also has `graphify-out/` (or the user uses graphify) and its
 `CLAUDE.md` does not already split the two, offer to add this paragraph to
@@ -135,7 +138,9 @@ const one of an accessor pair, `Parent::fn/addPass(Name)` for a lambda, or
 `file.frag::main` for a shader stage's function. A shader file (`triangle.frag`,
 `shaders/triangle.frag`, `triangle.frag.spv`) also works: for "which C++
 loads this shader" run `CGQ callers "<shader>"` and read the `loaded by`
-lines (`included by` for a shared .glsl). Quote names with spaces. An ambiguous
+lines (`included by` for a shared .glsl or .hlsl). In Unreal, a function in a
+`.usf` is loaded by its C++ shader class, and `[through FBlurCS]` marks the
+C++ functions using that class. Quote names with spaces. An ambiguous
 name prints the candidates (exit code 2): pick one and rerun, or ask which
 was meant.
 
@@ -191,7 +196,7 @@ regenerated; deleting it brings back a fresh one on the next build.
 
 ## Freshness (before answering any query)
 
-Run `CGQ status`. It compares the C++/GLSL sources the graph was built
+Run `CGQ status`. It compares the C++ and shader sources the graph was built
 from (and `compile_commands.json`) with their state at build time; edits to
 other files do not count. `fresh` -> answer. `stale` lists the changed
 files: if any of them could matter for the question, say so in one line and
@@ -210,7 +215,8 @@ no `compile_commands.json`, 3 nothing could be parsed, 4 vault not
 writable, 5 vault written but `@math` tags have errors, 6 vault written but more
 than half of the C++ files had parse errors (fix those before using the
 graph). Report errors and
-per-file parse errors as printed; do not retry blindly.
+parse errors as printed (each once; `--all-errors` prints more than 20); do
+not retry blindly.
 
 ## Drafting formula tags (`/code-tograph math draft <file>`)
 

@@ -2,7 +2,7 @@
 
 Earlier versions: see the commits between their tags.
 
-## Unreleased
+## 0.3.5 (2026-12-23)
 
 - **C++ -> shader links work in more projects.** Shaders sharing a file name are
   told apart by the folder in the C++ string, then by the nearest folder; before,
