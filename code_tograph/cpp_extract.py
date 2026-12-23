@@ -618,6 +618,8 @@ class _Walker:
         }
         if is_method:
             attrs["class"] = parent.get_usr()
+        if rel is not None and self.foreign_macro(c):
+            attrs["macro"] = _IDENT_RE.match(self._macro_use(c))[0].decode()  # the library macro that made it
         ext = c.extent
         return Node(c.get_usr(), "function", c.spelling, rel, ext.start.line, ext.end.line,
                     defined=defined, attrs=attrs)

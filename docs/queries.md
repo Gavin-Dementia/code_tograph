@@ -26,7 +26,7 @@ With a `.code_tograph.toml` in the project, `--graph` is not needed.
 | `path <a> <b>` | shortest call chains from a to b; a hop marked `defines lambda` is where a lambda is created, not run, and the chains it actually runs through follow (`--calls-only` for just those) |
 | `flow <fn> --depth N` | ordered callee tree; getters are hidden like in the notes (`--getters` lists them), `--no-external` hides library calls, and a line says what was hidden |
 | `impact <fn>` | transitive callers: what a change can affect (plus, for a `[[dispatch]]` registrar / dispatcher, the callables registered through it / run by it) |
-| `unused` | never-called functions: possibly unused vs called implicitly (operators, constructors) |
+| `unused` | never-called functions: possibly unused vs called implicitly (operators, constructors, functions a library's macro made) |
 | `find <text>` | functions, classes and shaders whose name contains the text |
 | `math` | formulas and the functions implementing / using them; see [formulas](formulas.md) |
 | `status` | have the C++ / shader sources the graph was built from changed? (other edits do not count) Also which files did not parse, and how many calls have no target |

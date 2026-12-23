@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from code_tograph.__main__ import _print_errors, main
+from code_tograph.analysis import never_called
 from code_tograph.cpp_extract import ExtractOptions, _bindings, extract, load_compile_commands
 from code_tograph.glsl_extract import GlslOptions, extract_glsl
 from code_tograph.init_cmd import main as init
@@ -293,6 +294,8 @@ def test_code_given_to_a_library_macro_is_kept(tmp_path: Path):
     g, _ = extract(tmp_path, ExtractOptions(root=tmp_path / "game"), jobs=1)
     assert {n.name for n in g.nodes.values() if n.kind == "function"} == {
         "real", "Task", "Got", "value", "Uses", "scoped"}
+    assert {n.name: n.attrs["macro"] for n in g.nodes.values() if "macro" in n.attrs} == {"Uses": "WITH"}
+    assert {g.nodes[i].name for i, why in never_called(g) if why is None} == {"scoped", "Task", "Got"}
     calls = {(g.nodes[e.src].name.split("@")[0], g.nodes[e.dst].name.split("@")[0]) for e in g.edges.values() if e.relation == "calls"}
     assert calls == {("Task", "real"), ("Got", "real"), ("Uses", "value"), ("scoped", "value"),
                      ("scoped", "lambda"), ("lambda", "real")}

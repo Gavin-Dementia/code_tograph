@@ -63,6 +63,8 @@ def implicit_reason(n: Node, g: Graph) -> str | None:
         return "destructor"
     if cls is not None and name == cls.name:
         return "constructor"
+    if "macro" in n.attrs:
+        return f"made by the library macro {n.attrs['macro']}, for the library to call"
     return None
 
 

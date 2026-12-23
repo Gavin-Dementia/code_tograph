@@ -22,7 +22,8 @@ Earlier versions: see the commits between their tags.
   [setup](docs/setup.md#unreal-engine).
 - Functions made by a library's macro in project code (Unreal's
   `SHADER_PARAMETER`, `GENERATED_BODY`; Qt's `Q_OBJECT`) are left out; they
-  counted as project functions nobody calls.
+  counted as project functions nobody calls. Those that call the project's code
+  are kept, and `unused` names the macro instead of calling them unused.
 - **MSVC 14.5x with C++20**: its headers no longer cause errors in every file.
 - Errors that cannot cost calls no longer mark the graph incomplete: warnings
   made errors by `/WX` or `-Werror` (every file of an MSVC project using `/WX`

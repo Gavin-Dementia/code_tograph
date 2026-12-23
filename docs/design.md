@@ -324,7 +324,7 @@ only inferred.
 suggests settings. Entry points are `main`, shader stage `main`s and
 `entry_points` from the settings; other defined functions nothing calls are
 "never called", split into called implicitly (operators, constructors,
-destructors) and possibly unused.
+destructors, functions a library's macro made) and possibly unused.
 
 ## Known limits
 
