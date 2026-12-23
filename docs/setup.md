@@ -9,6 +9,7 @@
 - [Project setup](#project-setup)
 - [Settings reference](#settings-reference)
 - [Use without Claude](#use-without-claude)
+- [Unreal Engine](#unreal-engine)
 - [Regenerate after every build (CMake)](#regenerate-after-every-build-cmake)
 - [code_tograph and graphify](#code_tograph-and-graphify)
 - [Working on code_tograph](#working-on-code_tograph)
@@ -106,7 +107,7 @@ shaders   = ["shaders"]      # optional: GLSL / HLSL source dirs, sub-folders in
 ```
 
 Skipped by default, at any depth: folders named `third_party`, `external`,
-`extern`, `vendor`, `_deps`, `out` and `build`. `exclude` replaces that list,
+`extern`, `vendor`, `_deps`, `out`, `build` and `Intermediate`. `exclude` replaces that list,
 so repeat the names you still want skipped. A CMake build
 directory is always skipped, whatever it is called, unless it also holds the
 sources.
@@ -169,6 +170,36 @@ the viewer say what is missing.
 
 `code-tograph serve` serves the vault on 127.0.0.1 for browser tools that
 cannot open `file://` pages.
+
+## Unreal Engine
+
+Build the project once (the editor target), so that the headers Unreal
+generates exist. Then let Unreal list its compile commands: in the editor
+**Tools > Refresh Visual Studio Code Project**, or from a command prompt
+
+```
+"<engine folder>\Engine\Build\BatchFiles\GenerateProjectFiles.bat" -vscode -game -project="<project folder>\<Project>.uproject"
+```
+
+VS Code itself is not needed. In the project folder, `code-tograph init --write`
+finds the list (`.vscode/compileCommands_<Project>.json`; `build_dir` may name a
+file) and writes the settings. A `compile_commands.json` from UnrealBuildTool's
+`-mode=GenerateClangDatabase` works as well.
+
+What is linked:
+
+- `IMPLEMENT_GLOBAL_SHADER(FBlurCS, "/Plugin/Fx/Private/Blur.usf", "MainCS", SF_Compute)`
+  and its relatives: the class loads `MainCS` in that file. This is read from
+  the text, so it does not depend on the engine headers.
+- C++ functions using the class (`TShaderMapRef<FBlurCS>`,
+  `FBlurCS::FParameters`): `callers MainCS` shows them "through FBlurCS", and
+  `path` goes from C++ into the shader code.
+- `/Plugin/<Name>/...` includes, by the plugin's folder. `/Engine/...` is left
+  out; to read engine shaders, add their folder to `shaders` and
+  `shader_paths = { "/Engine" = "<engine folder>/Engine/Shaders" }`.
+
+Not linked: materials and the shader code Unreal generates from them, and
+Blueprint calls. Folders named `Intermediate` are skipped.
 
 ## Regenerate after every build (CMake)
 

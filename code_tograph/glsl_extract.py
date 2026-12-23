@@ -88,6 +88,10 @@ _SHADER_KINDS = {"vertex": "vert", "pixel": "frag", "fragment": "frag", "compute
                  "geometry": "geom", "hull": "tesc", "domain": "tese", "amplification": "task", "mesh": "mesh",
                  "raygeneration": "rgen", "closesthit": "rchit", "anyhit": "rahit", "miss": "rmiss",
                  "intersection": "rint", "callable": "rcall"}
+# Unreal: "RAY_TRACING_ENTRY_CLOSEST_HIT(MainCHS, FPayload, Payload, ...)" heads a function
+_RAY_ENTRY_RE = re.compile(rb"^[ \t]*RAY_TRACING_ENTRY_(\w+?)(?:_\w+)?[ \t]*\(\s*(\w+)([^)]*)\)", re.M)
+_RAY_STAGES = {"RAYGEN": "rgen", "CLOSEST": "rchit", "ANY": "rahit", "MISS": "rmiss", "INTERSECTION": "rint",
+               "CALLABLE": "rcall"}
 _PRAGMA_ENTRY_RE = re.compile(rb"^[ \t]*#[ \t]*pragma[ \t]+(vertex|fragment|geometry|hull|domain|kernel)[ \t]+(\w+)", re.M)
 # a macro alone on its line ("CBUFFER_START(X)", "UNITY_BRANCH"): not HLSL
 # until it is expanded, and one of them can cost the rest of the file
@@ -191,7 +195,9 @@ def _attributes(raw: bytes) -> list[re.Match]:
 
 def _hlsl_source(raw: bytes) -> tuple[bytes, list[tuple[int, str]]]:
     """The text to parse, and (end offset, stage) of attributes telling one."""
-    raw = _CBUFFER_RE.sub(rb"\1namespace\2", raw)  # shifts columns, not lines
+    # both shift columns, not lines
+    raw = _CBUFFER_RE.sub(rb"\1namespace\2", raw)
+    raw = _RAY_ENTRY_RE.sub(lambda m: b"void " + m.group(2) + b"()" + b"\n" * m.group(0).count(b"\n"), raw)
     stages, src = [], bytearray(raw)
     for m in _attributes(raw):
         src[m.start():m.end()] = _blank(m)
@@ -215,6 +221,8 @@ def parse_file(path: Path, rel: str, includer: str | None = None) -> _File:
     info = _File(rel, path, [], [], [], set(), lang)
     if lang == "hlsl":
         info.entries = {m.group(2).decode(): _SHADER_KINDS[m.group(1).decode()] for m in _PRAGMA_ENTRY_RE.finditer(raw)}
+        info.entries |= {m.group(2).decode(): _RAY_STAGES[m.group(1).decode()] for m in _RAY_ENTRY_RE.finditer(raw)
+                         if m.group(1).decode() in _RAY_STAGES}
 
     def broken(n) -> bool:
         return n.type == "ERROR" or n.is_missing
@@ -327,6 +335,28 @@ def _virtual_head(target: str) -> str | None:
     return "/".join(parts[:2]) if parts[0] == "Packages" and len(parts) > 2 else None
 
 
+def _by_name(files) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for rel in files:
+        out.setdefault(PurePosixPath(rel).name.lower(), []).append(rel)
+    return out
+
+
+def _find_virtual(target: str, by_name: dict[str, list[str]]) -> str | None:
+    """The one shader file a virtual path can mean without being told its
+    folder: ``/Plugin/Fx/Private/X.usf`` is ``Plugins/Fx/Shaders/Private/X.usf``,
+    ``Packages/com.x/Y.hlsl`` is ``Library/PackageCache/com.x@1.2/Y.hlsl``."""
+    head = _virtual_head(target)
+    if head is None or head == "/Engine":
+        return None  # the engine's own files, not the project's
+    owner = head.rsplit("/", 1)[-1].lower()
+    rest = _parts(target)[len(_parts(head)):]
+    hits = [r for r in by_name.get(rest[-1], []) if _parts(r)[-len(rest):] == rest]
+    named = [r for r in hits if any(x == owner or x.startswith(owner + "@") for x in _parts(r)[:-len(rest)])]
+    hits = named or ([] if head.startswith(("/Plugin/", "Packages/")) else hits)
+    return hits[0] if len(hits) == 1 else None
+
+
 def _include_candidates(f: _File, target: str, opts: GlslOptions) -> list[Path]:
     target = target.replace("\\", "/")
     for prefix in sorted(opts.paths, key=len, reverse=True):
@@ -358,6 +388,7 @@ def extract_glsl(opts: GlslOptions) -> tuple[Graph, GlslReport]:
 
     g = Graph()
     includes: dict[str, list[str]] = {}
+    ends = _by_name(files)
     for rel, f in files.items():
         stage = stage_of(rel)
         attrs = {"lang": f.lang, **({"stage": stage} if stage else {})}
@@ -365,8 +396,10 @@ def extract_glsl(opts: GlslOptions) -> tuple[Graph, GlslReport]:
         for target, line in f.includes:
             cands = _include_candidates(f, target, opts)
             hit = next((by_abs[k] for c in cands if (k := os.path.normcase(str(c.resolve()))) in by_abs), None)
+            head = _virtual_head(target)
+            if hit is None and head and head not in opts.paths:
+                hit = _find_virtual(target, ends)
             if hit is None:
-                head = _virtual_head(target)
                 if any(c.is_file() for c in cands):
                     pass  # outside the shader folders: left out on purpose
                 elif head and head not in opts.paths:
@@ -456,11 +489,61 @@ def _pick(g: Graph, hits: list[str], literal: str, src_file: str) -> list[str]:
     return best(hits, lambda i: bool(g.nodes[i].attrs.get("lang") == "glsl"))
 
 
-def link_shader_loads(g: Graph) -> list[tuple[str, str, list[str]]]:
+def _link_bindings(g: Graph, paths: dict[str, Path], root: Path | None) -> list[tuple[str, str, list[str]]]:
+    """Unreal: a shader class is bound to one function of a .usf file
+    (``spv:<file>|<path>|<function>|<stage>``), and C++ functions use the class
+    (``spvclass:<class>``). Both get edges to that function."""
+    shaders = {n.file: n.id for n in g.nodes.values() if n.kind == "shader" and n.file}
+    by_name = _by_name(shaders)
+    functions: dict[tuple[str, str], str] = {}
+    for n in g.nodes.values():
+        if n.kind == "function" and "shader" in n.attrs:
+            functions.setdefault((n.attrs["shader"], n.name), n.id)
+    bound: dict[str, list[tuple[str, dict]]] = {}
+    left: list[tuple[str, str, list[str]]] = []
+    uses = []
+    for key, e in list(g.edges.items()):
+        if e.relation != "loads_shader":
+            continue
+        if e.dst.startswith("spvclass:"):
+            uses.append(g.edges.pop(key))
+        elif e.dst.startswith("spv:") and e.dst.count("|") == 3:
+            del g.edges[key]
+            file, path, entry, stage = e.dst[4:].split("|")
+            rel = None
+            prefix = next((p for p in sorted(paths, key=len, reverse=True) if path.startswith(p + "/")), None)
+            if prefix and root is not None:
+                rel = _rel(root, Path(paths[prefix]) / path[len(prefix) + 1:])
+            elif path.startswith("/"):
+                rel = _find_virtual(path, by_name)
+            else:  # before virtual paths: TEXT("MyShader"), without extension
+                hits = by_name.get(PurePosixPath(path).name.lower() + ("" if path.lower().endswith(".usf") else ".usf"), [])
+                rel = hits[0] if len(hits) == 1 else None
+            if rel not in shaders:
+                if not path.startswith("/Engine/"):  # the engine's own shaders are not part of the project
+                    left.append((path, site_where(file, e.sites[0]), []))
+                continue
+            dst = functions.get((shaders[rel], entry), shaders[rel])
+            n = g.nodes[dst]
+            if n.kind == "function":
+                n.attrs.setdefault("entry", stage or "entry")
+                if "::" not in n.attrs["qualified"]:
+                    n.attrs["qualified"] = f"{PurePosixPath(rel).name}::{n.name}"
+            g.add_edge(Edge(e.src, "loads_shader", dst, e.sites, attrs={"spv": path}))
+            bound.setdefault(e.src, []).append((dst, {"spv": path, "class": g.nodes[e.src].attrs.get("qualified", "")}))
+    for e in uses:
+        for dst, attrs in bound.get(e.dst[len("spvclass:"):], []):
+            g.add_edge(Edge(e.src, "loads_shader", dst, e.sites, attrs=dict(attrs)))
+    return left
+
+
+def link_shader_loads(g: Graph, paths: dict[str, Path] | None = None,
+                      root: Path | None = None) -> list[tuple[str, str, list[str]]]:
     """Replace ``loads_shader -> spv:<file>|<literal>`` edges with edges to shader
     nodes. Returns (literal, "file:line", the shaders it could be) for the
     literals left without one; their edges are dropped. A source file name
     matching nothing is left out: ``"x.fs"`` need not be a shader."""
+    left = _link_bindings(g, {k.rstrip("/"): v for k, v in (paths or {}).items()}, root)
     by_name: dict[str, list[str]] = {}
     for n in g.nodes.values():
         if n.kind == "shader" and n.file:
@@ -488,4 +571,4 @@ def link_shader_loads(g: Graph) -> list[tuple[str, str, list[str]]]:
             g.add_edge(Edge(e.src, "loads_shader", hits[0], sites, attrs={"spv": literal}))
         elif hits or compiled:
             unmapped.append((literal, where, [g.nodes[h].file or h for h in hits]))
-    return sorted(unmapped)
+    return sorted(unmapped + left)

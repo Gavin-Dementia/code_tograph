@@ -34,7 +34,7 @@ with call-site lines.
 | `defines_lambda` | function -> lambda |
 | `member_of` | function -> class |
 | `includes` | shader -> shader |
-| `loads_shader` | function -> shader; `spv`: the string literal naming it, a `.spv` or a source file |
+| `loads_shader` | function or Unreal shader class -> shader, or the entry function in it when known; `spv`: the string literal naming it, a `.spv` or a source file |
 | `implements` / `uses_formula` | function -> formula |
 | `dispatches` | function -> lambda, inferred from a `[[dispatch]]` rule; `via` (registrar), `when` (tag) |
 
@@ -63,6 +63,13 @@ its inputs for freshness (see below).
 - String literals ending like a shader file (`LITERAL_EXTS`: `.spv`, `.cso`,
   `.dxil`, `.glsl`, `.hlsl`, the stage extensions) become `loads_shader` placeholders holding the
   literal and the file it stands in, resolved by the GLSL step.
+- Unreal: `IMPLEMENT_*SHADER*(class, path, function, SF_x)` is read from the
+  text of the TU's file, giving `loads_shader` from the class to the function
+  (`spv:<file>|<path>|<function>|<stage>` until the shaders are read). A
+  `TYPE_REF` to a class deriving from `FShader` in a body gives
+  `spvclass:<class>`, replaced by edges to what the class is bound to, with the
+  class in the edge's `class`.
+- Response files (`@file`) in a command are expanded, since libclang does not.
 - One process per translation unit, half the cores by default, below-normal
   priority. Results are cached per TU, keyed on the command, the mtimes of
   the TU and every header it includes, and a hash of the extractor's and the

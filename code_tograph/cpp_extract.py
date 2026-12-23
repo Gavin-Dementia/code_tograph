@@ -25,7 +25,8 @@ from .model import Edge, Graph, Node
 
 # Directory names holding other people's code or build output. ``_deps`` is
 # where CMake's FetchContent puts what it downloads.
-DEFAULT_EXCLUDE = ("third_party", "external", "extern", "vendor", "_deps", "out", "build")
+DEFAULT_EXCLUDE = ("third_party", "external", "extern", "vendor", "_deps", "out", "build",
+                   "Intermediate")  # the last one: what Unreal generates
 
 # Added to cl-style commands: libclang (PyPI wheel, clang 18) is older than
 # what recent MSVC STL headers require. These only relax version checks so
@@ -144,6 +145,22 @@ def split_windows_command(cmd: str) -> list[str]:
     return out
 
 
+def expand_response_files(args: list[str], directory: str, depth: int = 0) -> list[str]:
+    """Replace ``@file`` by the arguments in it, as compilers do (libclang does
+    not). Unreal's build puts nearly everything there."""
+    out: list[str] = []
+    for a in args:
+        path = os.path.join(directory, a[1:].strip('"'))
+        if not a.startswith("@") or depth > 4 or not os.path.isfile(path):
+            out.append(a)
+            continue
+        data = Path(path).read_bytes()
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")
+        inner = [x for line in text.splitlines() for x in split_windows_command(line)]
+        out += expand_response_files(inner, directory, depth + 1)
+    return out
+
+
 def _is_cl(compiler: str) -> bool:
     base = re.split(r"[\\/]", compiler)[-1].lower()
     return base in ("cl", "cl.exe", "clang-cl", "clang-cl.exe")
@@ -191,8 +208,19 @@ def clean_args(raw: list[str], source: str, directory: str = "") -> tuple[list[s
     return out, cl
 
 
+def _vscode_standard(path: Path) -> str:
+    try:
+        text = (path.parent / "c_cpp_properties.json").read_text(encoding="utf-8-sig")
+    except OSError:
+        text = ""
+    m = re.search(r'"cppStandard"\s*:\s*"(c\+\+\w+)"', text)
+    return m.group(1) if m else "c++20"
+
+
 def load_compile_commands(build_dir: Path | str) -> list[CompileJob]:
-    path = Path(build_dir) / "compile_commands.json"
+    path = Path(build_dir)
+    if not path.is_file():  # Unreal's VS Code files name it differently: the file itself works too
+        path = path / "compile_commands.json"
     if not path.is_file():
         raise FileNotFoundError(
             f"{path} not found - configure the target with CMAKE_EXPORT_COMPILE_COMMANDS=ON "
@@ -204,13 +232,17 @@ def load_compile_commands(build_dir: Path | str) -> list[CompileJob]:
     for e in entries:
         directory = os.path.normpath(e["directory"])
         file = os.path.normpath(os.path.join(directory, e["file"]))
+        if file.lower().endswith((".h", ".hpp", ".inl", ".cs")):
+            continue  # Unreal lists headers and its build scripts too
         if "arguments" in e:
             raw = list(e["arguments"])
         else:
             raw = split_windows_command(e["command"]) if os.name == "nt" else shlex.split(e["command"])
-        args, cl = clean_args(raw, e["file"], directory)
+        args, cl = clean_args(expand_response_files(raw, directory), e["file"], directory)
         if cl:
             args += MSVC_COMPAT_ARGS
+        if path.name.startswith("compileCommands_") and not any(re.match(r"[-/]std[:=]", a) for a in args):
+            args.append(("/std:" if cl else "-std=") + _vscode_standard(path))  # left out of these files
         job = CompileJob(file=file, directory=directory, args=args)
         k = os.path.normcase(file)
         if k in seen:  # same TU listed twice (several targets) - parse once
@@ -338,6 +370,33 @@ def _literal_text(spelling: str) -> str:
     return m.group(2) if m else spelling.strip('"')
 
 
+# IMPLEMENT_GLOBAL_SHADER, IMPLEMENT_SHADER_TYPE, IMPLEMENT_MATERIAL_SHADER_TYPE, ...
+_IMPLEMENT_RE = re.compile(r"^[ \t]*IMPLEMENT_\w*SHADER\w*[ \t]*\(([^;]*?\bSF_(\w+)[^;()]*)\)", re.M)
+_STAGE_OF_SF = {"Vertex": "vert", "Pixel": "frag", "Compute": "comp", "Geometry": "geom", "Mesh": "mesh",
+                "Amplification": "task", "RayGen": "rgen", "RayMiss": "rmiss", "RayHitGroup": "rchit",
+                "RayCallable": "rcall"}
+
+
+def _bindings(text: str):
+    """(class, .usf path, entry function, stage, line) of each binding macro."""
+    if "IMPLEMENT_" not in text:
+        return
+    # comments out, lines kept; a string may hold "//"
+    text = re.sub(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/',
+                  lambda m: m.group(0) if m.group(0)[0] == '"' else re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S)
+    for m in _IMPLEMENT_RE.finditer(text):
+        strings = re.findall(r'"([^"]*)"', m.group(1))
+        head = re.sub(r"\bTEXT\s*\(\s*$", "", m.group(1).split('"')[0]).rstrip().rstrip(",")
+        name = re.search(r"([A-Za-z_][\w:]*)\s*(?:<[^<>]*>)?\s*$", head)
+        if len(strings) < 2 or name is None:
+            continue  # IMPLEMENT_SHADER_TYPE2(Class, Stage): bound elsewhere
+        # a hit group names several: "closesthit=MainCHS anyhit=MainAHS"
+        for entry in strings[1].split():
+            kind, _, fn = entry.rpartition("=")
+            stage = {"anyhit": "rahit", "intersection": "rint"}.get(kind.lower()) or _STAGE_OF_SF.get(m.group(2), "")
+            yield name.group(1), strings[0], fn, stage, text.count("\n", 0, m.start()) + 1
+
+
 class _Walker:
     def __init__(self, opts: ExtractOptions, directory: str, graph: Graph) -> None:
         ci = _ci()
@@ -349,6 +408,7 @@ class _Walker:
         self.root = os.path.normcase(str(opts.root))
         self._file_cache: dict[str, tuple[str | None, bool]] = {}
         self._lambda_ids: dict[str, int] = {}
+        self._shader_classes: dict[str, str | None] = {}  # type seen in a body -> its USR if a shader class
         self.unresolved: set[tuple[str, str]] = set()  # (name, "file:line") of calls without a target
         # (file, line, column) of a lambda -> its node id, so a call to the
         # closure's operator() links to the lambda node
@@ -441,6 +501,59 @@ class _Walker:
         for c in tu.cursor.get_children():
             self.visit_decl(c)
 
+    def shader_bindings(self, tu, file: str) -> None:
+        """Unreal's ``IMPLEMENT_GLOBAL_SHADER(FBlurCS, "/Plugin/Fx/Blur.usf",
+        "MainCS", SF_Compute)``: the class loads that function. Read from the
+        text, so it works with an engine header missing, too."""
+        rel, ok = self._classify(file)
+        if rel is None or not ok or not self.opts.in_only(rel):
+            return
+        try:
+            text = Path(file).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return
+        found = list(_bindings(text))
+        if not found:
+            return
+        classes: dict[str, object] = {}
+
+        def look(c) -> None:
+            for ch in c.get_children():
+                if ch.kind in self.SCOPE and self.project_file(ch) is not None:
+                    if ch.kind in self.CLASS and (ch.is_definition() or ch.spelling not in classes):
+                        classes[ch.spelling] = ch
+                    look(ch)
+        look(tu.cursor)
+        for name, path, entry, stage, line in found:
+            short = name.split("::")[-1]
+            c = classes.get(short)
+            if c is not None:
+                self.add_class(c)
+                src = c.get_usr()
+            else:
+                src = f"c:@S@{name.replace('::', '@S@')}"
+                self.g.add_node(Node(src, "class", short, rel, line, line, attrs={"qualified": name}))
+            site = line if self.g.nodes[src].file == rel else f"{rel}:{line}"
+            self.g.add_edge(Edge(src, "loads_shader", f"spv:{rel}|{path}|{entry}|{stage}", [site]))
+
+    def shader_class(self, ref) -> str | None:
+        """The USR of the class ``ref`` names if it is an Unreal shader class."""
+        d = ref.get_definition() if ref is not None and ref.kind in self.CLASS else None
+        if d is None:
+            return None
+        usr = d.get_usr()
+        if usr not in self._shader_classes:
+            self._shader_classes[usr] = None  # a class deriving from itself does not compile, but may be read
+            for b in d.get_children():
+                if b.kind == self.K.CXX_BASE_SPECIFIER:
+                    base = b.type.get_declaration()
+                    if base.spelling == "FShader" or self.shader_class(base):
+                        self._shader_classes[usr] = usr
+            if self._shader_classes[usr] is None and self.project_file(d) and any(
+                    t.spelling in ("DECLARE_GLOBAL_SHADER", "DECLARE_SHADER_TYPE") for t in d.get_tokens()):
+                self._shader_classes[usr] = usr  # its base is in a header that was not found
+        return self._shader_classes[usr]
+
     def visit_decl(self, c) -> None:
         if c.location.file is None:
             return
@@ -483,6 +596,12 @@ class _Walker:
                 # become one node, whose file is not where this literal stands.
                 self.g.add_edge(Edge(owner, "loads_shader", f"spv:{self.project_file(c) or ''}|{text}",
                                      [self.site(c, owner)]))
+            return
+        if k == K.TYPE_REF:
+            usr = self.shader_class(c.referenced)  # TShaderMapRef<FBlurCS>, FBlurCS::FParameters
+            node = self.g.nodes.get(owner)
+            if usr and self.project_file(c) and not (node is not None and node.attrs.get("class") == usr):
+                self.g.add_edge(Edge(owner, "loads_shader", f"spvclass:{usr}", [self.site(c, owner)]))
             return
         if k == K.CALL_EXPR:
             self.call(c, owner)
@@ -674,6 +793,7 @@ def parse_tu(job: CompileJob, opts: ExtractOptions) -> dict:
     g = Graph()
     walker = _Walker(opts, job.directory, g)
     walker.walk_tu(tu)
+    walker.shader_bindings(tu, job.file)
     deps = {job.file: _mtime(job.file)}
     for inc in tu.get_includes():
         p = os.path.normpath(os.path.join(job.directory, inc.include.name))

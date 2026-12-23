@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from .config import find_config, load_config
 from .changes import affected, by_folder, explain, git_changes, moved_words, summary as change_summary
 from .modules import build_modules, change_counts, changed_label, cycles, depth_of, size_words
-from .analysis import class_fan_in, entry_points, fan_in, fan_out, incomplete, is_shader_entry, never_called
+from .analysis import class_fan_in, entry_points, fan_in, fan_out, incomplete, is_shader_entry, never_called, shader_loads
 from .freshness import check
 from .diagrams import Diagrams
 from .glsl_extract import COMPILED_EXTS
@@ -34,7 +34,7 @@ from .vault_writer import note_paths
 
 FLOW = ("calls", "defines_lambda")
 # path / flow / impact also follow inferred run-time dispatch ([[dispatch]] rules)
-REACH = (*FLOW, "dispatches")
+REACH = (*FLOW, "dispatches", "loads_shader")
 
 
 # ---------------------------------------------------------------------------
@@ -163,11 +163,14 @@ def cmd_callers(g: Graph, args, out) -> int:
         print(f"  <- {names(e.src)}  [via registry {e.attrs.get('via', '?')}, inferred]", file=out)
     # a shader (or its stage's main) is "called" by the C++ that loads it
     shader = _shader_of(g, n)
-    loads = g.in_edges(shader.id, ["loads_shader"]) if shader else []
+    loads = [] if shader is None else shader_loads(g, shader.id) if n.kind == "shader" \
+        else g.in_edges(n.id, ["loads_shader"]) or g.in_edges(shader.id, ["loads_shader"])
     for e in sorted(loads, key=lambda e: names(e.src)):
         src = g.nodes.get(e.src)
         where = ", ".join(site_where(src.file if src else None, s) for s in e.sites)
-        print(f"  <- loaded by {names(e.src)}  {where}", file=out)
+        via = f"  [through {e.attrs['class']}]" if e.attrs.get("class") else ""
+        what = f"  -> {g.nodes[e.dst].name}" if n.kind == "shader" and e.dst != n.id else ""
+        print(f"  <- loaded by {names(e.src)}  {where}{via}{what}", file=out)
     incl = g.in_edges(shader.id, ["includes"]) if shader else []
     for e in sorted(incl, key=lambda e: names(e.src)):
         print(f"  <- included by {names(e.src)}", file=out)
@@ -254,7 +257,7 @@ def _hop(names: Names, e: Edge) -> str:
         site = _sites(e).split(",")[0]
         how = "defines lambda" + (f", {site}" if site else "")
     else:
-        how = _sites(e).split(",")[0]
+        how = ("loads shader, " if e.relation == "loads_shader" else "") + _sites(e).split(",")[0]
     return f" -> {names(e.dst)} ({how})"
 
 
@@ -343,7 +346,7 @@ def cmd_impact(g: Graph, args, out) -> int:
         cur = q.popleft()
         if dist[cur] >= args.depth:
             continue
-        ups = [e.src for e in g.in_edges(cur, ["calls", "dispatches"])]
+        ups = [e.src for e in g.in_edges(cur, ["calls", "dispatches", "loads_shader"])]
         node = g.nodes.get(cur)
         if node is not None and node.kind == "lambda":
             ups.append(node.attrs.get("parent", ""))  # a lambda affects where it is defined
@@ -525,7 +528,7 @@ def cmd_overview(g: Graph, args, out) -> int:
         print(f"  {len(c.attrs.get('methods', [])):4} methods  {names(c.id)}  {_loc(c)}", file=out)
     shaders = sorted(n.id for n in g.nodes.values() if n.kind == "shader")
     if shaders:
-        loaded = {e.dst for e in g.edges.values() if e.relation == "loads_shader"}
+        loaded = {g.nodes[e.dst].attrs.get("shader", e.dst) for e in g.edges.values() if e.relation == "loads_shader"}
         print(f"shaders: {len(shaders)} ({len(loaded)} loaded from C++)", file=out)
     return 0
 

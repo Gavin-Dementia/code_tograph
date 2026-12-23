@@ -17,6 +17,7 @@ import json
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from .analysis import shader_loads
 from .model import Graph, Node
 
 CALL_RELS = ("calls", "defines_lambda")
@@ -195,7 +196,7 @@ class Diagrams:
 
         def build(m: _Mermaid) -> None:
             m.node(sid, root=True)
-            for e in sorted(self.g.in_edges(sid, ["loads_shader"]), key=lambda e: e.src):
+            for e in sorted(shader_loads(self.g, sid), key=lambda e: e.src):
                 m.edge(e.src, sid, "loads", dashed=True)
             for e in sorted(self.g.out_edges(sid, ["includes"]), key=lambda e: e.dst):
                 m.edge(sid, e.dst, "includes")

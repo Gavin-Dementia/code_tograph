@@ -16,6 +16,13 @@ Earlier versions: see the commits between their tags.
   `.compute`, `.cginc`, and HLSL in `.vert` / `.frag` files. C++ strings naming a
   `.hlsl`, `.cso` or `.dxil` file are linked. Entry points are found by
   `[numthreads]`, `[shader("...")]`, `SV_Target` and `#pragma vertex / kernel`.
+- **Unreal Engine**: `IMPLEMENT_GLOBAL_SHADER` and its relatives link the C++
+  shader class to its function in the `.usf`, and the C++ functions using the
+  class to it as well. `code-tograph init` knows Unreal projects; see
+  [setup](docs/setup.md#unreal-engine).
+- `path` and `impact` go through shader loads, from C++ into shader code.
+- Commands in response files (`@file`) are read; `build_dir` may name the file
+  listing the commands. Folders named `Intermediate` are skipped.
 - New settings: `shaders` (same as `glsl`, which still works) and `shader_paths`,
   the folders behind an engine's virtual `#include` paths.
 - `.h` and `.inc` files in a shader folder are read only when a shader includes

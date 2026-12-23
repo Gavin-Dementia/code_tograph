@@ -3,7 +3,7 @@ nothing calls (split into "called implicitly" and "possibly unused"), and
 fan-in / fan-out rankings."""
 from __future__ import annotations
 
-from .model import Graph, Node
+from .model import Edge, Graph, Node
 
 # a function reached through any of these is not "never called"
 REACHING = ("calls", "dispatches")
@@ -26,6 +26,15 @@ def _is_shader_code(n: Node) -> bool:
 def is_shader_entry(n: Node) -> bool:
     """A stage's ``main``, or a function its shader marks as an entry point."""
     return n.kind == "function" and _is_shader_code(n) and (n.name == "main" or "entry" in n.attrs)
+
+
+def shader_loads(g: Graph, shader: str) -> list[Edge]:
+    """The edges loading a shader file, whole or one of its entry points."""
+    out = g.in_edges(shader, ["loads_shader"])
+    for n in g.nodes.values():
+        if n.attrs.get("shader") == shader and "entry" in n.attrs:
+            out += g.in_edges(n.id, ["loads_shader"])
+    return out
 
 
 def entry_points(g: Graph) -> list[str]:

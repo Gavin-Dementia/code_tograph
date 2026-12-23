@@ -128,14 +128,65 @@ Prompt" (Visual Studio ships ninja and sets up the compiler there).
 """
 
 
+UNREAL = """\
+Unreal project, but no .vscode/compileCommands_*.json, which lists how each file is compiled.
+Build the project once, then let Unreal write it, in one of these ways:
+  a) in the editor:  Tools > Refresh Visual Studio Code Project
+  b) command line:   <engine folder>\\Engine\\Build\\BatchFiles\\GenerateProjectFiles.bat -vscode -game -project="{project}"
+VS Code itself is not needed. Then run `code-tograph init` again."""
+
+
+def find_unreal(start: Path) -> Path | None:
+    """The .uproject of the project ``start`` is in."""
+    for d in [start.resolve(), *start.resolve().parents]:
+        hit = next(iter(sorted(d.glob("*.uproject"))), None)
+        if hit is not None:
+            return hit
+    return None
+
+
+def unreal_config(uproject: Path) -> str | None:
+    """Settings for an Unreal project; None when its compile commands are missing."""
+    root = uproject.parent
+    lists = sorted((root / ".vscode").glob("compileCommands_*.json"))
+    # one is named after the project, "Default" covers the same files
+    best = next((p for p in lists if p.stem == f"compileCommands_{uproject.stem}"), lists[0] if lists else None)
+    if best is None:
+        return None
+    lines = [f'build_dir = "{_rel(root, best)}"', f'vault     = "../{root.name}-vault"']
+    shaders = [d.name for d in (root / "Shaders", root / "Plugins") if d.is_dir()]
+    if shaders:
+        lines.append("shaders   = [" + ", ".join(f'"{s}"' for s in shaders) + "]")
+    return "\n".join(lines) + "\n"
+
+
+def _suggest(root: Path, cfg: str, write: bool, out) -> int:
+    target = root / FILENAME
+    if target.exists():
+        print(f"\n{FILENAME} already exists; suggested settings for comparison:\n\n{cfg}", file=out)
+    elif write:
+        target.write_text(cfg, encoding="utf-8")
+        print(f"\nwrote {target}:\n\n{cfg}\nnext: code-tograph", file=out)
+    else:
+        print(f"\nsuggested {FILENAME} (run with --write to create it):\n\n{cfg}", file=out)
+    return 0
+
+
 def main(argv: list[str] | None = None, out=None) -> int:
     out = out or sys.stdout
     p = argparse.ArgumentParser(prog="code-tograph init", description=__doc__.split("\n")[0])
     p.add_argument("--root", type=Path, help="project root (default: git top level of the current dir)")
     p.add_argument("--write", action="store_true", help=f"write {FILENAME} (never overwrites)")
     args = p.parse_args(argv)
-    root = (args.root or _project_root(Path.cwd())).resolve()
+    uproject = find_unreal(args.root or Path.cwd())
+    root = (args.root or (uproject.parent if uproject else _project_root(Path.cwd()))).resolve()
     print(f"project: {root}", file=out)
+    if uproject is not None:
+        cfg = unreal_config(uproject)
+        if cfg is None:
+            print("\n" + UNREAL.format(project=uproject), file=out)
+            return 2
+        return _suggest(uproject.parent, cfg, args.write, out)
 
     builds = find_build_dirs(root)
     if builds:
@@ -158,14 +209,4 @@ def main(argv: list[str] | None = None, out=None) -> int:
 
     build = ready[0]
     shaders = find_shader_dirs(root, [b.path for b in builds])
-    cfg = suggest_config(root, build, shaders)
-    target = root / FILENAME
-    if target.exists():
-        print(f"\n{FILENAME} already exists; suggested settings for comparison:\n\n{cfg}", file=out)
-        return 0
-    if args.write:
-        target.write_text(cfg, encoding="utf-8")
-        print(f"\nwrote {target}:\n\n{cfg}\nnext: code-tograph", file=out)
-    else:
-        print(f"\nsuggested {FILENAME} (run with --write to create it):\n\n{cfg}", file=out)
-    return 0
+    return _suggest(root, suggest_config(root, build, shaders), args.write, out)

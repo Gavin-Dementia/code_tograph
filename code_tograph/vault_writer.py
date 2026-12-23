@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from .analysis import entry_points, incomplete, never_called
+from .analysis import entry_points, incomplete, never_called, shader_loads
 from .changes import affected, by_folder, explain, moved_words, summary as change_summary
 from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label, edge_words,
                       depth_of, module_for, note_name as module_note)
@@ -300,6 +300,11 @@ class _Renderer:
             out.append(f"- loads {self.link(e.dst)}" + (f" - {sites}" if sites else ""))
         return sorted(out)
 
+    def loaded_by(self, nid: str) -> list[str]:
+        edges = shader_loads(self.g, nid) if self.g.nodes[nid].kind == "shader" else self.g.in_edges(nid, ["loads_shader"])
+        return sorted({f"- {self.link(e.src)}" + (f" (through {e.attrs['class']})" if e.attrs.get("class") else "")
+                       for e in edges})
+
     def dispatched(self, nid: str, incoming: bool = False) -> list[str]:
         if incoming:
             edges = self.g.in_edges(nid, ["dispatches"])
@@ -382,6 +387,7 @@ class _Renderer:
         body += self.section("Called by", self.callers(n.id))
         body += self.section("May run (via registry, inferred)", self.dispatched(n.id))
         body += self.section("Loads shaders", self.shader_loads(n.id))
+        body += self.section("Loaded by", self.loaded_by(n.id))
         body += self.section("Formulas", self.formulas(n.id))
         return fm + body
 
@@ -416,6 +422,7 @@ class _Renderer:
         methods = [self.g.nodes[m] for m in n.attrs.get("methods", []) if m in self.g.nodes]
         methods.sort(key=lambda m: (m.file or "", m.line or 0, m.id))
         body += self.flow("class", n.id)
+        body += self.section("Loads shaders", self.shader_loads(n.id))
         body += self.section("Methods", [f"- {self.link(m.id)}" for m in methods])
         return fm + body
 
@@ -437,7 +444,7 @@ class _Renderer:
         body += self.flow("shader", n.id)
         body += self.section("Includes", [f"- {self.link(e.dst)}" for e in self.g.out_edges(n.id, ["includes"])])
         body += self.section("Included by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["includes"])])
-        body += self.section("Loaded by", [f"- {self.link(e.src)}" for e in self.g.in_edges(n.id, ["loads_shader"])])
+        body += self.section("Loaded by", self.loaded_by(n.id))
         fns = sorted((m for m in self.g.nodes.values() if m.kind == "function" and m.file == n.file),
                      key=lambda m: m.line or 0)
         body += self.section("Functions", [f"- {self.link(m.id)}" for m in fns])

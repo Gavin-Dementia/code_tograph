@@ -227,14 +227,15 @@ def _changes(args: argparse.Namespace, graph: Graph, root: Path) -> dict | None:
 
 def run(args: argparse.Namespace) -> int:
     t0 = time.monotonic()
-    build_dir = args.build_dir.resolve()
-    root = (args.root or default_root(build_dir)).resolve()
+    build_dir = args.build_dir.resolve()  # or the file listing the compile commands
+    commands = build_dir if build_dir.is_file() else build_dir / "compile_commands.json"
+    root = (args.root or default_root(commands.parent)).resolve()
     if not root.is_dir():
         print(f"code_tograph: project root {root} is not a directory", file=sys.stderr)
         return 2
     opts = ExtractOptions(root=root, exclude=tuple(args.exclude or DEFAULT_EXCLUDE),
                           externals=args.externals, only=args.only,
-                          extra_args=args.extra_arg, build_dir=build_dir)
+                          extra_args=args.extra_arg, build_dir=commands.parent)
     cache = None if args.no_cache else args.vault.resolve() / ".code_tograph" / "cache"
     try:
         graph, report = extract(build_dir, opts, jobs=args.jobs, cache_dir=cache,
@@ -260,7 +261,7 @@ def run(args: argparse.Namespace) -> int:
         print("code_tograph: no translation unit could be parsed (check --root / --only)", file=sys.stderr)
         return 3
 
-    inputs = set(report.inputs) | {str(build_dir / "compile_commands.json")}
+    inputs = set(report.inputs) | {str(commands)}
     if args.glsl:
         sgraph, sreport = extract_glsl(GlslOptions(root=root, dirs=[Path(d) for d in args.glsl],
                                                    externals=args.externals, paths=args.shader_paths))
@@ -277,7 +278,7 @@ def run(args: argparse.Namespace) -> int:
         for head, count in sorted(sreport.unmapped.items()):
             print(f"code_tograph: {count} #include{'s' if count > 1 else ''} of \"{head}/...\" not followed; to follow them, "
                   f"name its folder: shader_paths = {{ \"{head}\" = \"<folder>\" }}", file=sys.stderr)
-        for literal, where, could_be in link_shader_loads(graph):
+        for literal, where, could_be in link_shader_loads(graph, args.shader_paths, root):
             what = f"could be any of {', '.join(could_be[:4])}{', ...' if len(could_be) > 4 else ''}" if could_be \
                 else "matches no shader file"
             print(f"code_tograph: {where}: \"{literal}\" {what}", file=sys.stderr)

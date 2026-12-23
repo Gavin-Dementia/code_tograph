@@ -74,11 +74,20 @@ def test_virtual_include_paths(tmp_path: Path):
                                              "void MainPS() { FxNoise(); }\n",
         "Plugins/Fx/Shaders/Public/Fx.ush": "float FxNoise() { return 0; }\n"})
     dirs = [tmp_path / "Plugins"]
+    # a plugin's folder has its name; the engine's are not the project's
     g, report = extract_glsl(GlslOptions(root=tmp_path, dirs=dirs))
-    assert report.unmapped == {"/Plugin/Fx": 1, "/Engine": 1} and report.unresolved_includes == []
-    g, report = extract_glsl(GlslOptions(root=tmp_path, dirs=dirs, paths={"/Plugin/Fx": dirs[0] / "Fx/Shaders"}))
-    assert report.unmapped == {"/Engine": 1}
+    assert report.unmapped == {"/Engine": 1} and report.unresolved_includes == []
     assert [g.nodes[e.dst].name for e in g.edges.values() if e.relation == "calls"] == ["FxNoise"]
+
+
+def test_unity_package_paths(tmp_path: Path):
+    _write(tmp_path, {
+        "Assets/a.hlsl": '#include "Packages/com.unity.core/Lib/Common.hlsl"\nvoid A() { F(); }',
+        "Library/PackageCache/com.unity.core@17.0/Lib/Common.hlsl": "void F() {}",
+        "Library/PackageCache/com.unity.other@1.0/Lib/Common.hlsl": "void F() {}"})
+    g, report = extract_glsl(GlslOptions(root=tmp_path, dirs=[tmp_path]))
+    assert report.unmapped == {} and [e.dst for e in g.edges.values() if e.relation == "includes"] == [
+        "shader:Library/PackageCache/com.unity.core@17.0/Lib/Common.hlsl"]
 
 
 def test_cpp_to_hlsl_from_the_settings(tmp_path: Path, capsys, monkeypatch):
