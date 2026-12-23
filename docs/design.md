@@ -5,7 +5,7 @@ For using it, start with the [guides](../README.md#documentation).
 
 ```
 compile_commands.json ─> cpp_extract (libclang) ─────┐
-shader dirs ───────────> glsl_extract (tree-sitter) ─┴─> Graph ─> dispatch ─> math_tags ─> graph.json
+shader dirs ───────────> glsl_extract (tree-sitter, GLSL and HLSL) ─┴─> Graph ─> dispatch ─> math_tags ─> graph.json
                                                                                                ├─> vault_writer ─> notes, diagrams, viewer
                                                                                                └─> query (Claude skill)
 ```
@@ -21,12 +21,12 @@ with call-site lines.
 
 | kind | id | notes |
 |---|---|---|
-| `function` | libclang USR (C++), `glsl:<file>#<name>(<param types>)` | `qualified`, `signature`, `params`, `file`, `line`, `end_line`, `lang`, `class` / `shader` |
+| `function` | libclang USR (C++), `glsl:<file>#<name>(<param types>)` (`hlsl:` for HLSL) | `qualified`, `signature`, `params`, `file`, `line`, `end_line`, `lang`, `class` / `shader`, `entry` (stage, for a shader entry point) |
 | `lambda` | `<parent id>#lambda@<line>` | `parent`, `label`, `registered_by` (the call it is passed to), `registered_with` (enum tags in that call) |
 | `class` | USR | `methods` |
-| `shader` | `shader:<path>` | `stage` (from the extension), `includes`, `version` (it has a `#version` line) |
+| `shader` | `shader:<path>` | `lang` (`glsl` / `hlsl`), `stage` (from the extension), `includes` |
 | `formula` | `math:<slug>` | `latex`, `title`, `vars`, `var_code`, `defined_at` |
-| `external` | USR, or `glsl-builtin:<name>` | `origin` (`vulkan`, `glsl`, ...) |
+| `external` | USR, or `glsl-builtin:<name>` / `hlsl-builtin:<name>` | `origin` (`vulkan`, `glsl`, ...) |
 
 | relation | from -> to |
 |---|---|
@@ -60,8 +60,8 @@ its inputs for freshness (see below).
   skipped; a call through a closure links to the lambda node; a call through
   a field/variable typed `PFN_vkX` links to external `vkX`.
 - Lambdas passed to a call are labelled `<callee>(<first string literal>)`.
-- String literals ending like a shader file (`LITERAL_EXTS`: `.spv`, `.glsl`,
-  the stage extensions) become `loads_shader` placeholders holding the
+- String literals ending like a shader file (`LITERAL_EXTS`: `.spv`, `.cso`,
+  `.dxil`, `.glsl`, `.hlsl`, the stage extensions) become `loads_shader` placeholders holding the
   literal and the file it stands in, resolved by the GLSL step.
 - One process per translation unit, half the cores by default, below-normal
   priority. Results are cached per TU, keyed on the command, the mtimes of
@@ -85,30 +85,40 @@ its inputs for freshness (see below).
   of each one with errors) and `meta.unresolved_calls` (`[name, "file:line"]` of
   calls without a target, e.g. type-dependent ones in templates).
   `analysis.incomplete()` is the one line every output shows. Only C++ is
-  covered; GLSL parse errors are printed by the build.
+  covered; shader parse errors are printed by the build.
 
-## GLSL (`glsl_extract.py`)
+## Shaders (`glsl_extract.py`)
 
-- tree-sitter-glsl. Functions in a stage file are named `<file>::<fn>`
+- tree-sitter-glsl and tree-sitter-hlsl. The extension tells the language;
+  a stage file (`x.vert`) is HLSL when its text is (`SV_...`, `cbuffer`,
+  `float4`, and no `#version`, `vec4`, `gl_...`), a `.h` / `.inc` what the
+  file including it is. Functions in a stage file are named `<file>::<fn>`
   (every stage has a `main`); functions in shared include files keep their
   name.
 - Calls resolve against the file and everything it transitively includes;
   overloads are picked by argument count. Built-ins are dropped unless
   `--externals all`; type constructors are never calls.
-- Grammar gaps, handled visibly: compute `layout(...) in;` lines are blanked
+- HLSL entry points: a stage file's `main`, `[numthreads]`, `[shader("...")]`,
+  a function returning `SV_Target`, `#pragma vertex / fragment / kernel <name>`.
+- An engine's virtual include paths (`/Engine/...`, `Packages/...`) are
+  followed when `shader_paths` names their folder; otherwise the build counts
+  them. An `#include` of a file outside the shader folders is not read.
+- Grammar gaps, handled visibly: HLSL attributes and macros standing alone
+  (`CBUFFER_START(X)`, `UNITY_BRANCH`) are blanked, since macros are not
+  expanded; compute `layout(...) in;` lines are blanked
   (same length) before parsing; other parse errors are recovered by
   tree-sitter and reported with their lines on every run; a regex cross-check
   reports any function the parser missed.
 - The stage comes from the extension: `.vert`, `.frag`, ..., OpenGL's `.vs`,
-  `.fs`, `.gs`, `.tcs`, `.tes`, `.vsh`, `.fsh`, and `x.frag.glsl`. `.h` and
+  `.fs`, `.gs`, `.tcs`, `.tes`, `.vsh`, `.fsh`, and `x.frag.glsl`, `x.ps.hlsl`. `.h` and
   `.inc` files are read only when a shader includes them, since next to C++
   code they are C++.
 - A literal maps to the shader file named like it, without `.spv`
-  (`.../mesh.frag.spv` -> `mesh.frag`, the glslc / CMake convention). When
+  (`.../mesh.frag.spv` -> `mesh.frag`, the glslc / CMake convention), or, for
+  want of one, to `mesh.frag.glsl` / `mesh.frag.hlsl`. When
   several shaders have that name, these decide, in this order: the path ending
   most like the literal (`pbr/cube.vert`), the folder nearest to the C++ file
-  the literal stands in, a `#version` line (an HLSL copy named `cube.vert` has
-  none). Still several: the build names them and links none. A `.spv` literal
+  the literal stands in, GLSL before an HLSL copy named the same. Still several: the build names them and links none. A compiled name
   without a match is reported too; a source file name is not, since `"x.fs"`
   need not be a shader.
 
@@ -303,7 +313,7 @@ destructors) and possibly unused.
 Calls through `std::function` and function pointers (other than `PFN_vk*`)
 are not resolved, so the static graph shows where a lambda is registered,
 not when it runs, unless a `[[dispatch]]` rule adds the inferred edges. Virtual calls point at the declared method. Macro calls are
-attributed to the expansion site. GLSL resolution has no type inference.
+attributed to the expansion site. Shader resolution has no type inference.
 
 A runtime trace (scoped markers recording the real per-frame call order,
 merged as numbered edges) is a possible next step for what the static graph

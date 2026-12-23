@@ -98,7 +98,7 @@ def test_cli_without_glsl_drops_spv_placeholders(cpp_project: Path, tmp_path: Pa
                  "--vault", str(vault), "-j", "1"]) == 0
     g = Graph.from_json((vault / "graph.json").read_text(encoding="utf-8"))
     assert not [e for e in g.edges.values() if e.dst.startswith("spv:")]
-    assert "3 .spv references not linked (no --glsl)" in capsys.readouterr().err
+    assert "3 compiled shader names not linked (no --shaders)" in capsys.readouterr().err
 
 
 def test_cli_diagram_switches(cpp_project: Path, tmp_path: Path, capsys, monkeypatch):

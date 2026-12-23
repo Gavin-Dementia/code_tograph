@@ -1,14 +1,14 @@
 [project]
 name = "code_tograph"
 dynamic = ["version"]
-description = "C++/GLSL call graph from the compiler, written as an Obsidian vault with call arrows, shader links and LaTeX formula notes"
+description = "C++ / GLSL / HLSL call graph from the compiler, written as an Obsidian vault with call arrows, shader links and LaTeX formula notes"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "GavinTu" }]
 requires-python = ">=3.12"
-dependencies = ["libclang>=18", "tree-sitter>=0.23,<0.28", "tree-sitter-glsl==0.2.0"]
-keywords = ["c++", "glsl", "call-graph", "obsidian", "libclang", "vulkan", "claude-code"]
+dependencies = ["libclang>=18", "tree-sitter>=0.23,<0.28", "tree-sitter-glsl==0.2.0", "tree-sitter-hlsl==0.2.0"]
+keywords = ["c++", "glsl", "hlsl", "call-graph", "obsidian", "libclang", "vulkan", "claude-code"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: C++",

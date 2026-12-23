@@ -86,12 +86,12 @@ def _folder_and_base(g: Graph, n: Node) -> tuple[str, str]:
         if cls is not None:
             return f"code/cpp/{sanitize(cls.attrs.get('qualified', cls.name))}", q
         return "code/cpp/_free", q
-    if n.kind == "function":  # glsl: "mesh.frag.main", shared helpers by plain name
+    if n.kind == "function":  # shader code: "mesh.frag.main", shared helpers by plain name
         shader = sanitize(PurePosixPath(n.file or "_").name)
-        return f"code/glsl/{shader}", sanitize(a.get("qualified", n.name))
+        return f"code/{a['lang']}/{shader}", sanitize(a.get("qualified", n.name))
     if n.kind == "shader":
         shader = sanitize(PurePosixPath(n.file or n.name).name)
-        return f"code/glsl/{shader}", shader
+        return f"code/{a.get('lang', 'glsl')}/{shader}", shader
     if n.kind == "formula":
         return "formulas", sanitize(n.id.removeprefix("math:"))
     if n.kind == "external":
@@ -371,6 +371,8 @@ class _Renderer:
             loc += (" · " if loc else "") + f"class {self.link(cls.id)}"
         if shader is not None:
             loc += (" · " if loc else "") + f"shader {self.link(shader.id)}"
+        if "entry" in a:
+            loc += f" · entry point ({a['entry']})"
         if loc:
             body += f"\n{loc}\n"
         if not n.defined:
@@ -427,7 +429,7 @@ class _Renderer:
 
     def _render_shader(self, n: Node) -> str:
         fm = _frontmatter([("id", n.id), ("kind", "shader"), ("stage", n.attrs.get("stage")),
-                           ("file", n.file), ("tags", ["glsl", "shader"])])
+                           ("file", n.file), ("tags", [n.attrs.get("lang", "glsl"), "shader"])])
         body = f"# {n.file or n.name}\n"
         loc = self.location(n)
         if loc:
@@ -575,7 +577,7 @@ OBSIDIAN_GRAPH = {
     "collapse-color-groups": False,
     "colorGroups": [
         {"query": "path:code/cpp", "color": {"a": 1, "rgb": 5431473}},
-        {"query": "path:code/glsl", "color": {"a": 1, "rgb": 14725458}},
+        {"query": "path:code/glsl OR path:code/hlsl", "color": {"a": 1, "rgb": 14725458}},
         {"query": "path:formulas", "color": {"a": 1, "rgb": 11621088}},
         {"query": "path:code/external", "color": {"a": 1, "rgb": 9408399}},
     ],

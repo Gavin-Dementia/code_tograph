@@ -2,7 +2,8 @@
 
     build_dir = "build"                    # has compile_commands.json
     vault     = "../my-vault"
-    glsl      = ["shaders"]                # optional
+    shaders   = ["shaders"]                # optional: GLSL / HLSL folders ("glsl" works too)
+    shader_paths = { "/Engine" = "C:/UE/Engine/Shaders" }  # optional: virtual #include paths
     only      = []                         # optional path prefixes
     externals = "vulkan"                   # optional: none | vulkan | all
     exclude   = ["third_party", "build"]     # optional: replaces the default list of folder names
@@ -37,7 +38,7 @@ from . import __version__
 from .dispatch import parse_rules
 
 FILENAME = ".code_tograph.toml"
-KEYS = {"root", "build_dir", "vault", "glsl", "only", "externals", "exclude", "extra_args", "jobs",
+KEYS = {"root", "build_dir", "vault", "shaders", "glsl", "shader_paths", "only", "externals", "exclude", "extra_args", "jobs",
         "diagrams", "hide_trivial", "dispatch", "entry_points", "requires", "changes_since", "module_depth"}
 UPDATE_HINT = ("update it: in Claude Code `/plugin marketplace update code-tograph` then `/plugin update` "
                "(or /reload-plugins); with pip `pip install -U code_tograph`")
@@ -49,7 +50,8 @@ class Config:
     root: Path
     build_dir: Path
     vault: Path
-    glsl: list[Path] = field(default_factory=list)
+    glsl: list[Path] = field(default_factory=list)  # the shader folders, of either language
+    shader_paths: dict[str, Path] = field(default_factory=dict)
     only: list[str] = field(default_factory=list)
     externals: str | None = None
     exclude: list[str] | None = None
@@ -110,7 +112,8 @@ def load_config(path: Path) -> Config:
         root=p(data.get("root", ".")),
         build_dir=p(data["build_dir"]),
         vault=p(data["vault"]),
-        glsl=[p(x) for x in data.get("glsl", [])],
+        glsl=[p(x) for x in [*data.get("shaders", []), *data.get("glsl", [])]],
+        shader_paths={k: p(v) for k, v in data.get("shader_paths", {}).items()},
         only=list(data.get("only", [])),
         externals=data.get("externals"),
         exclude=data.get("exclude"),

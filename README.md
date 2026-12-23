@@ -1,6 +1,6 @@
 # code_tograph
 
-**See how your C++ / GLSL code calls itself: who calls what, in what order,
+**See how your C++ / GLSL / HLSL code calls itself: who calls what, in what order,
 which folder depends on which, and what changed.**
 
 code_tograph reads your project through the compiler (libclang over
@@ -69,7 +69,7 @@ Then open `code_tograph.html` in the vault, or just ask Claude.
 Without Claude:
 
 ```
-uvx --from code-tograph code-tograph --build-dir build --vault ../my-vault --glsl shaders
+uvx --from code-tograph code-tograph --build-dir build --vault ../my-vault --shaders shaders
 ```
 
 ## code_tograph or graphify?

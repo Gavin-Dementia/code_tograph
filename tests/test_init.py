@@ -41,7 +41,7 @@ def test_ready_build_suggests_and_writes_settings(tmp_path: Path):
     (tmp_path / "shaders" / "common" / "l.glsl").write_text("", encoding="utf-8")
     rc, out = _run(tmp_path)
     assert rc == 0 and "ready" in out
-    assert 'build_dir = "out/build/x64-Debug"' in out and 'glsl      = ["shaders"]' in out
+    assert 'build_dir = "out/build/x64-Debug"' in out and 'shaders   = ["shaders"]' in out
     assert not (tmp_path / ".code_tograph.toml").exists()  # only with --write
     rc, out = _run(tmp_path, "--write")
     text = (tmp_path / ".code_tograph.toml").read_text(encoding="utf-8")
@@ -59,4 +59,4 @@ def test_a_shader_folder_per_demo_becomes_their_common_folders(tmp_path: Path):
     (tmp_path / "extra").mkdir()
     (tmp_path / "extra" / "a.frag").write_text("void main(){}", encoding="utf-8")
     rc, out = _run(tmp_path)
-    assert rc == 0 and 'glsl      = ["extra", "src"]' in out
+    assert rc == 0 and 'shaders   = ["extra", "src"]' in out

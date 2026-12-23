@@ -92,7 +92,8 @@ changed. Parsing uses half the CPU cores at below-normal priority
 ```toml
 build_dir = "build"          # directory with compile_commands.json
 vault     = "../my-vault"    # where the Obsidian vault is written
-glsl      = ["shaders"]      # optional: GLSL source dirs, sub-folders included (also the #include path)
+shaders   = ["shaders"]      # optional: GLSL / HLSL source dirs, sub-folders included (also the #include path); "glsl" is the older name
+# shader_paths = { "/Engine" = "C:/UE_5.5/Engine/Shaders" } # folders behind an engine's virtual #include paths
 # only      = ["src/render"] # optional: restrict to sub-trees
 # exclude   = ["third_party", "libs"] # folder names to skip, replacing the default list (below)
 # externals = "vulkan"       # none | vulkan | all: which outside calls become notes
@@ -141,7 +142,7 @@ Rules naming nothing in the graph are warnings, not errors.
 ## Use without Claude
 
 ```
-uvx --from code-tograph code-tograph --build-dir build --vault ../my-vault --glsl shaders
+uvx --from code-tograph code-tograph --build-dir build --vault ../my-vault --shaders shaders
 uvx --from code-tograph code-tograph-query --graph ../my-vault callers Renderer::drawFrame
 ```
 

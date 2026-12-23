@@ -13,7 +13,7 @@ Open the folder as a vault in Obsidian, or read the notes in any editor.
 ```
 code/cpp/<Class>/<Class>.<method>.md     functions, grouped by class
 code/cpp/_free/<function>.md
-code/glsl/<shader file>/...              shader hub note + its functions
+code/glsl/ or code/hlsl/<shader file>/... shader hub note + its functions
 code/external/vulkan/vkCmdDraw.md        Vulkan calls at the leaves
 formulas/<slug>.md
 modules/<module> (module).md             a folder: its dependencies both ways, interface, classes, files
@@ -58,7 +58,7 @@ boxes are clickable)
   (`Renderer.init.addPass(ShadowPass)`), so a render-graph setup function
   reads as a list of passes instead of one blob.
 - **Shader notes** list their `#include`s, their functions, and the C++ code
-  that loads them, by `.spv` or source file name.
+  that loads them, by source or compiled (`.spv`, `.cso`) file name.
 - **Class notes** list the methods; **module notes** are described in
   [modules](modules.md).
 - A changed function gets a `#changed` tag and a callout saying what changed

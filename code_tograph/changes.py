@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from . import __version__
+from .glsl_extract import SOURCE_EXTS
 from .model import Graph, Node
 from .names import Names
 
@@ -231,8 +232,7 @@ _INDENTED_DEF = re.compile(r"^\s+(?:[A-Za-z_][\w:<>,*&\s]*?[\s*&])?(~?[A-Za-z_]\
                            r"\s*(?:const|volatile|override|final|noexcept|&&?|\s)*(?:->[^;{]*)?(?:\{.*)?$")
 _CLASS_HEAD = re.compile(r"^\s*(?:template\s*<.*>\s*)?(?:class|struct)\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)")
 CODE_EXTS = {".c", ".cc", ".cpp", ".cxx", ".c++", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp",
-             ".glsl", ".vert", ".frag", ".comp", ".geom", ".tesc", ".tese", ".mesh", ".task",
-             ".rgen", ".rchit", ".rahit", ".rmiss", ".rint", ".rcall"}
+             *SOURCE_EXTS}
 _NOT_DEF = {"if", "for", "while", "switch", "return", "else", "do", "sizeof", "static_assert", "case",
             "decltype", "alignof", "delete", "new", "throw", "using", "typedef", "define", "include",
             "co_return", "co_await", "co_yield"}

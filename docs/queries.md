@@ -21,7 +21,7 @@ With a `.code_tograph.toml` in the project, `--graph` is not needed.
 | `overview` | entry points, most-called functions, coordinators, classes, shaders |
 | `modules` | each module (folder) with its size, what it calls into and what calls it, shader loads apart, and the modules calling each other (`--entry` adds the functions other modules call); see [modules](modules.md) |
 | `changes [--since <ref>]` | functions added / modified / removed / moved since the previous build (or a git ref, against the work tree), by folder, and the unchanged functions calling them; see [change tracking](changes.md) |
-| `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites; `callers` of a shader (`mesh.frag`, `shaders/mesh.frag`, `mesh.frag.spv` or `mesh.frag::main`; `.vs` / `.fs` files too) lists the C++ that loads it and the shaders that include it |
+| `callers <fn>` / `callees <fn>` | who calls it / what it calls in order, with call sites; `callers` of a shader (`mesh.frag`, `shaders/mesh.frag`, `mesh.frag.spv`, `mesh.frag::main`, or an HLSL entry point) lists the C++ that loads it and the shaders that include it |
 | `members <Class>` | a class's methods with caller counts |
 | `path <a> <b>` | shortest call chains from a to b; a hop marked `defines lambda` is where a lambda is created, not run, and the chains it actually runs through follow (`--calls-only` for just those) |
 | `flow <fn> --depth N` | ordered callee tree; getters are hidden like in the notes (`--getters` lists them), `--no-external` hides library calls, and a line says what was hidden |
@@ -29,7 +29,7 @@ With a `.code_tograph.toml` in the project, `--graph` is not needed.
 | `unused` | never-called functions: possibly unused vs called implicitly (operators, constructors) |
 | `find <text>` | functions, classes and shaders whose name contains the text |
 | `math` | formulas and the functions implementing / using them; see [formulas](formulas.md) |
-| `status` | have the C++/GLSL sources the graph was built from changed? (other edits do not count) Also which files did not parse, and how many calls have no target |
+| `status` | have the C++ / shader sources the graph was built from changed? (other edits do not count) Also which files did not parse, and how many calls have no target |
 
 `--help` after any command lists its options (`--limit`, `--top`, `--depth`, ...).
 

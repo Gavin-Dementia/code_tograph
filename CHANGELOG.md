@@ -12,6 +12,12 @@ Earlier versions: see the commits between their tags.
   too, and `.vs`, `.fs`, `.gs`, `.tcs`, `.tes`, `.vsh`, `.fsh` and `x.frag.glsl`
   are read as GLSL. This is for OpenGL projects; set `glsl` to the folder
   holding them.
+- **HLSL** is read like GLSL: `.hlsl`, `.hlsli`, `.fx`, `.usf`, `.ush`,
+  `.compute`, `.cginc`, and HLSL in `.vert` / `.frag` files. C++ strings naming a
+  `.hlsl`, `.cso` or `.dxil` file are linked. Entry points are found by
+  `[numthreads]`, `[shader("...")]`, `SV_Target` and `#pragma vertex / kernel`.
+- New settings: `shaders` (same as `glsl`, which still works) and `shader_paths`,
+  the folders behind an engine's virtual `#include` paths.
 - `.h` and `.inc` files in a shader folder are read only when a shader includes
   them.
 - The first build after updating parses every file again.

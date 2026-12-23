@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .config import FILENAME
 from .cpp_extract import DEFAULT_EXCLUDE
-from .glsl_extract import STAGES
+from .glsl_extract import SOURCE_EXTS
 
 USABLE = ("Ninja", "Ninja Multi-Config", "Unix Makefiles", "MinGW Makefiles", "MSYS Makefiles",
           "NMake Makefiles", "NMake Makefiles JOM", "Watcom WMake")
@@ -64,7 +64,7 @@ def find_build_dirs(root: Path) -> list[BuildDir]:
 
 def find_shader_dirs(root: Path, build_dirs: list[Path]) -> list[Path]:
     """Top-most directories holding shader sources, outside build trees."""
-    exts = set(STAGES) | {".glsl"}
+    exts = set(SOURCE_EXTS)
     builds = {b.resolve() for b in build_dirs}
     hits: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -105,7 +105,7 @@ def suggest_config(root: Path, build: BuildDir, shaders: list[Path]) -> str:
     lines = [f'build_dir = "{_rel(root, build.path)}"',
              f'vault     = "../{root.resolve().name}-vault"']
     if shaders:
-        lines.append("glsl      = [" + ", ".join(f'"{_rel(root, s)}"' for s in shaders) + "]")
+        lines.append("shaders   = [" + ", ".join(f'"{_rel(root, s)}"' for s in shaders) + "]")
     return "\n".join(lines) + "\n"
 
 

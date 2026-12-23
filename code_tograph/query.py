@@ -24,9 +24,10 @@ from pathlib import Path, PurePosixPath
 from .config import find_config, load_config
 from .changes import affected, by_folder, explain, git_changes, moved_words, summary as change_summary
 from .modules import build_modules, change_counts, changed_label, cycles, depth_of, size_words
-from .analysis import class_fan_in, entry_points, fan_in, fan_out, incomplete, never_called
+from .analysis import class_fan_in, entry_points, fan_in, fan_out, incomplete, is_shader_entry, never_called
 from .freshness import check
 from .diagrams import Diagrams
+from .glsl_extract import COMPILED_EXTS
 from .model import Edge, Graph, Node, site_label, site_where
 from .names import Names
 from .vault_writer import note_paths
@@ -67,14 +68,16 @@ def resolve(g: Graph, name: str) -> list[Node]:
 
 def _shader_named(n: Node, name: str, eq) -> bool:
     """A shader by its path, a trailing part of it (``shaders/x.frag`` for
-    ``assets/shaders/x.frag``) or its .spv name (``x.frag.spv``)."""
+    ``assets/shaders/x.frag``) or its compiled name (``x.frag.spv``)."""
     path = (n.file or "").replace("\\", "/")
     want = name.replace("\\", "/").strip("/")
-    if want.lower().endswith(".spv"):
-        want = want[:-4]
+    paths = [path]
+    if want.lower().endswith(COMPILED_EXTS):
+        want = want.rsplit(".", 1)[0]
+        paths.append(path.rsplit(".", 1)[0])  # x.vs.cso is x.vs or x.vs.hlsl
     if not want or not path:
         return False
-    return eq(path, want) or eq(path[-len(want) - 1:], "/" + want)
+    return any(eq(p, want) or eq(p[-len(want) - 1:], "/" + want) for p in paths)
 
 
 def _one(g: Graph, name: str, out) -> Node | None:
@@ -104,11 +107,11 @@ def _sites(e: Edge, fold: bool = False) -> str:
 
 
 def _shader_of(g: Graph, n: Node) -> Node | None:
-    """The shader a node stands for: itself, or the shader whose stage
-    entry point (``main``) it is."""
+    """The shader a node stands for: itself, or the shader whose
+    entry point it is."""
     if n.kind == "shader":
         return n
-    if n.kind == "function" and n.name == "main" and n.attrs.get("shader") in g.nodes:
+    if is_shader_entry(n) and n.attrs.get("shader") in g.nodes:
         return g.nodes[n.attrs["shader"]]
     return None
 

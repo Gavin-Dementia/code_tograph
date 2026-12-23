@@ -74,7 +74,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--build-dir", type=Path, help="dir containing compile_commands.json")
     p.add_argument("--vault", type=Path, help="output Obsidian vault folder")
     p.add_argument("--root", type=Path, help="target project root (default: git top-level of --build-dir)")
-    p.add_argument("--glsl", action="append", default=[], help="GLSL source dir, repeatable (also the #include search path)")
+    p.add_argument("--shaders", "--glsl", dest="glsl", action="append", default=[],
+                   help="GLSL / HLSL source dir, repeatable (also the #include search path)")
+    p.add_argument("--shader-path", action="append", default=[], metavar="PREFIX=DIR",
+                   help="folder behind a virtual #include path, repeatable (e.g. /Engine=C:/UE/Engine/Shaders)")
     p.add_argument("--externals", choices=EXTERNALS_MODES, default=None,
                    help="which calls leaving the project become nodes (default: vulkan)")
     p.add_argument("--exclude", action="append", default=None,
@@ -103,6 +106,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def apply_config(args: argparse.Namespace) -> str | None:
     """Fill unset arguments from .code_tograph.toml. Returns an error or None."""
+    bad = [x for x in args.shader_path if "=" not in x]
+    if bad:
+        return f"--shader-path {bad[0]}: expected PREFIX=DIR, e.g. /Engine=C:/UE/Engine/Shaders"
+    args.shader_paths = {k: Path(v) for k, v in (x.split("=", 1) for x in args.shader_path)}
     path = args.config
     if path is None and (args.build_dir is None or args.vault is None):
         path = find_config(Path.cwd())
@@ -117,6 +124,7 @@ def apply_config(args: argparse.Namespace) -> str | None:
         args.vault = args.vault or cfg.vault
         args.root = args.root or cfg.root
         args.glsl = args.glsl or [str(x) for x in cfg.glsl]
+        args.shader_paths = {**cfg.shader_paths, **args.shader_paths}
         args.only = args.only or cfg.only
         args.externals = args.externals or cfg.externals
         args.exclude = args.exclude or cfg.exclude
@@ -255,17 +263,20 @@ def run(args: argparse.Namespace) -> int:
     inputs = set(report.inputs) | {str(build_dir / "compile_commands.json")}
     if args.glsl:
         sgraph, sreport = extract_glsl(GlslOptions(root=root, dirs=[Path(d) for d in args.glsl],
-                                                   externals=args.externals))
+                                                   externals=args.externals, paths=args.shader_paths))
         graph.merge(sgraph)
         inputs |= set(sreport.paths)
         for f, lines in sreport.parse_errors.items():
-            print(f"code_tograph: {f}: GLSL the parser does not understand at line"
+            print(f"code_tograph: {f}: {graph.nodes[f'shader:{f}'].attrs['lang'].upper()} the parser does not understand at line"
                   f"{'s' if len(lines) > 1 else ''} {', '.join(map(str, lines))}; "
                   "calls on those lines may be missing", file=sys.stderr)
         for f, names in sreport.missed_functions.items():
             print(f"code_tograph: {f}: functions not extracted: {', '.join(names)}", file=sys.stderr)
         for inc in sreport.unresolved_includes:
             print(f"code_tograph: unresolved {inc}", file=sys.stderr)
+        for head, count in sorted(sreport.unmapped.items()):
+            print(f"code_tograph: {count} #include{'s' if count > 1 else ''} of \"{head}/...\" not followed; to follow them, "
+                  f"name its folder: shader_paths = {{ \"{head}\" = \"<folder>\" }}", file=sys.stderr)
         for literal, where, could_be in link_shader_loads(graph):
             what = f"could be any of {', '.join(could_be[:4])}{', ...' if len(could_be) > 4 else ''}" if could_be \
                 else "matches no shader file"
@@ -273,7 +284,7 @@ def run(args: argparse.Namespace) -> int:
     else:
         n = len(link_shader_loads(graph))  # drops the unresolvable spv: placeholders
         if n:
-            print(f"code_tograph: {n} .spv references not linked (no --glsl)", file=sys.stderr)
+            print(f"code_tograph: {n} compiled shader names not linked (no --shaders)", file=sys.stderr)
 
     disp = apply_dispatch(graph, getattr(args, "dispatch", None) or [])
     for w in disp.warnings:

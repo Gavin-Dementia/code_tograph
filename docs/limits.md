@@ -14,7 +14,8 @@ What is decided at run time is not in the graph.
 | Calls produced by macros are attributed to the expansion site | the call sits in the function using the macro | — |
 | Calls in a template that depend on its type (`t.draw()`) have no target | `callers` lists the places using the same name as "maybe also at"; `status` counts them | — |
 | A file with parse errors may lack calls | every answer, the viewer and the vault index say the graph is incomplete; `status` lists the files | fix the errors, usually a missing header, and build again |
-| GLSL calls are resolved by name and argument count (no type inference), through `#include`s | overloads with the same argument count may be confused | — |
+| Shader calls (GLSL, HLSL) are resolved by name and argument count (no type inference), through `#include`s | overloads with the same argument count may be confused; methods (`light.shade()`) are not linked | — |
+| Shader macros are not expanded, and every `#if` branch is read | functions made by a macro are missing, code of all variants shows together; the build lists lines it could not read | — |
 | C++ -> shader links come from string literals naming the file | a name put together at run time (`name + ".frag.spv"`) is not linked; one that several shaders share equally is listed by the build and not linked | write the folder in the literal (`"pbr/cube.vert.spv"`) |
 | Functions with the same signature in several programs of one project (each demo's `main`) are one function | its note shows one of the files, with the calls of all | build one program at a time with `--only` |
 | A file compiled by several targets is read once | code under another target's `#ifdef` is missing | — |

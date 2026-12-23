@@ -19,12 +19,17 @@ def incomplete(g: Graph) -> str | None:
     return f"incomplete graph: {n} of {total} C++ files had parse errors, so calls may be missing"
 
 
-def _is_stage_main(n: Node) -> bool:
-    return n.attrs.get("lang") == "glsl" and n.name == "main"
+def _is_shader_code(n: Node) -> bool:
+    return n.attrs.get("lang", "cpp") != "cpp"
+
+
+def is_shader_entry(n: Node) -> bool:
+    """A stage's ``main``, or a function its shader marks as an entry point."""
+    return n.kind == "function" and _is_shader_code(n) and (n.name == "main" or "entry" in n.attrs)
 
 
 def entry_points(g: Graph) -> list[str]:
-    """``main``, shader stage ``main``s, and the names listed under
+    """``main``, shader entry points, and the names listed under
     ``entry_points`` in the settings (stored in the graph's meta)."""
     extra = {str(x).replace(".", "::") for x in g.meta.get("entry_points") or []}
     out = []
@@ -33,9 +38,9 @@ def entry_points(g: Graph) -> list[str]:
             continue
         q = n.attrs.get("qualified", n.name)
         if (n.name == "main" and n.attrs.get("lang", "cpp") == "cpp" and not n.attrs.get("is_method")) \
-                or _is_stage_main(n) or q in extra:
+                or is_shader_entry(n) or q in extra:
             out.append(n.id)
-    return sorted(out, key=lambda i: (g.nodes[i].attrs.get("lang") == "glsl", g.nodes[i].name != "main",
+    return sorted(out, key=lambda i: (_is_shader_code(g.nodes[i]), g.nodes[i].name != "main",
                                       g.nodes[i].attrs.get("qualified", ""), i))
 
 
