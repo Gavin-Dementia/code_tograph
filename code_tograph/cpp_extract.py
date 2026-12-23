@@ -274,6 +274,20 @@ NO_BUILTIN_HEADERS = (
 )
 
 
+# clang and gcc refuse `struct S { int a = 1; }; void f(S s = S());` inside a
+# class, MSVC does not (CWG 1397); clang keeps the function, its body and the calls
+_KEPT_ANYWAY = re.compile(r"default member initializer for '.*' needed within definition of enclosing class")
+
+
+def _loses_code(d) -> bool:
+    """Whether a diagnostic can cost calls. An error that a -W option turns off
+    is a warning by nature (a /WX or -Werror build, or one clang makes an error
+    by default): clang has understood the code."""
+    if d.severity < d.Error:
+        return False
+    return d.severity > d.Error or not (d.option or _KEPT_ANYWAY.match(d.spelling))
+
+
 def _parses(text: str, args: list[str]) -> bool:
     ci = _ci()
     try:
@@ -281,7 +295,7 @@ def _parses(text: str, args: list[str]) -> bool:
                                      unsaved_files=[("code_tograph_probe.cpp", text)])
     except ci.TranslationUnitLoadError:
         return False
-    return not any(d.severity >= ci.Diagnostic.Error for d in tu.diagnostics)
+    return not any(_loses_code(d) for d in tu.diagnostics)
 
 
 def _finds_builtin_headers(args: list[str]) -> bool:
@@ -368,7 +382,11 @@ def _ci():
 
 
 _DEFINE_RE = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.M)
-_MACRO_USE_RE = re.compile(rb"([A-Za-z_]\w*)\s*(?:\(.*\))?", re.S)
+_IDENT_RE = re.compile(rb"[A-Za-z_]\w*")
+_MACRO_USE_RE = re.compile(rb"[A-Za-z_]\w*\s*(?:\(.*\))?", re.S)
+_C_STRING_RE = re.compile(rb'"(?:\\.|[^"\\\n])*"')
+_NAME_PAREN_RE = re.compile(rb"[A-Za-z_]\w*\s*(\()?")
+_PAREN_RE = re.compile(rb'"(?:\\.|[^"\\\n])*"|[()]')
 
 
 @functools.lru_cache(maxsize=None)
@@ -382,6 +400,19 @@ def _file_bytes(path: str) -> bytes:
 @functools.lru_cache(maxsize=None)
 def _macros_of(path: str) -> frozenset[bytes]:
     return frozenset(_DEFINE_RE.findall(_file_bytes(path)))
+
+
+def _use_at(text: bytes, start: int) -> bytes:
+    """``NAME`` or ``NAME(...)`` at ``start``, up to the closing parenthesis."""
+    m = _NAME_PAREN_RE.match(text, start)
+    if m is None or m.group(1) is None:
+        return m.group(0).rstrip() if m else b""
+    depth = 0
+    for p in _PAREN_RE.finditer(text, m.start(1)):
+        depth += {b"(": 1, b")": -1}.get(p.group(0), 0)
+        if depth == 0:
+            return text[start:p.end()]
+    return b""
 
 
 _PFN_RE = re.compile(r"(?:^|[^A-Za-z0-9_])PFN_(vk[A-Za-z0-9_]+)")
@@ -431,6 +462,7 @@ class _Walker:
         self.root = os.path.normcase(str(opts.root))
         self._file_cache: dict[str, tuple[str | None, bool]] = {}
         self._project_macros: set[bytes] | None = None
+        self._library_made: dict[str, bool] = {}
         self._tu = None
         self._lambda_ids: dict[str, int] = {}
         self._shader_classes: dict[str, str | None] = {}  # type seen in a body -> its USR if a shader class
@@ -461,33 +493,74 @@ class _Walker:
         self._file_cache[name] = res
         return res
 
+    def _bytes_of(self, c) -> bytes:
+        f = c.extent.start.file
+        return _file_bytes(os.path.normpath(os.path.join(self.directory, f.name))) if f is not None else b""
+
     def source(self, c) -> bytes:
         """The text of ``c``, as bytes: files need not be UTF-8."""
-        e = c.extent
-        if e.start.file is None:
-            return b""
-        path = os.path.normpath(os.path.join(self.directory, e.start.file.name))
-        return _file_bytes(path)[e.start.offset:e.end.offset]
+        return self._bytes_of(c)[c.extent.start.offset:c.extent.end.offset]
+
+    def _macro_use(self, c) -> bytes | None:
+        """``NAME(...)`` if that is the whole text of ``c``: a macro made it."""
+        text = self.source(c)
+        if not text:  # libclang's range is empty when the last token comes from a macro's argument
+            text = _use_at(self._bytes_of(c), c.extent.start.offset)
+        m = _MACRO_USE_RE.fullmatch(text)
+        return text if m else None
 
     def foreign_macro(self, c) -> bool:
-        """A function a library's macro made (Unreal's SHADER_PARAMETER,
-        Q_OBJECT): it has a project file's location, but no code there. One
-        whose body stands in the project (``TEST(A, B) { ... }``) is not."""
+        """A function or lambda a library's macro made (Unreal's
+        SHADER_PARAMETER, Q_OBJECT): it has a project file's location, but no
+        code there. One whose body stands in the project is not, be it after
+        the macro (``TEST(A, B) { ... }``) or in it (``TASK(A, { ... })``)."""
         f = c.location.file
         if f is None or self.project_file(c) is None:
             return False
-        text = self.source(c)
-        if text.endswith(b"}") or b"{" in text.split(b"(")[0]:
+        text = self._macro_use(c)
+        if text is None or re.search(rb"[{;]", _C_STRING_RE.sub(b"", text)):
             return False
-        m = _MACRO_USE_RE.fullmatch(text)
-        if m is None or m.group(1).decode() in (c.spelling, c.semantic_parent.spelling if c.semantic_parent else ""):
+        name = _IDENT_RE.match(text)[0]
+        if name.decode() in (c.spelling, c.semantic_parent.spelling if c.semantic_parent else ""):
             return False  # "int f()", or a constructor's "Foo(int)"
         if self._project_macros is None:
             self._project_macros = set()
-            for name in [f.name, *(i.include.name for i in self._tu.get_includes())] if self._tu else [f.name]:
-                if self._classify(name)[1]:
-                    self._project_macros |= _macros_of(os.path.normpath(os.path.join(self.directory, name)))
-        return m.group(1) not in self._project_macros
+            for inc in [f.name, *(i.include.name for i in self._tu.get_includes())] if self._tu else [f.name]:
+                if self._classify(inc)[1]:
+                    self._project_macros |= _macros_of(os.path.normpath(os.path.join(self.directory, inc)))
+        return name not in self._project_macros
+
+    def library_made(self, c) -> bool:
+        """``foreign_macro``, unless it calls the project's code (named in the
+        macro's arguments): then it is what that code is called by."""
+        usr = c.get_usr()
+        if usr not in self._library_made:
+            self._library_made[usr] = foreign = self.foreign_macro(c)  # set first: it may call itself
+            if foreign:
+                self._library_made[usr] = not any(
+                    self._calls_project(x) for x in (c.get_definition() or c).walk_preorder() if x.kind == self.K.CALL_EXPR)
+        return self._library_made[usr]
+
+    def _calls_project(self, call) -> bool:
+        r = call.referenced
+        if r is None or r.kind not in self.FUNC:
+            return False
+        r = self._template_of(r)
+        d = r.get_definition() or r
+        return not self._implicit_member(r) and self.project_file(d) is not None and not self.library_made(d)
+
+    def _template_of(self, r):
+        for _ in range(8):  # specialization -> template it came from
+            t = self.ci.conf.lib.clang_getSpecializedCursorTemplate(r)
+            if t is None:
+                break
+            r = t
+        return r
+
+    def _implicit_member(self, r) -> bool:
+        """A ctor, dtor or operator= nobody wrote; it is located at the class."""
+        parent = r.semantic_parent
+        return parent is not None and parent.kind in self.CLASS and r.location == parent.location
 
     def project_file(self, cursor) -> str | None:
         f = cursor.location.file
@@ -618,7 +691,7 @@ class _Walker:
             for ch in c.get_children():
                 self.visit_decl(ch)
         elif c.kind in self.FUNC and c.is_definition() and self.opts.in_only(rel) \
-                and not self.foreign_macro(c):
+                and not self.library_made(c):
             self.function(c, rel)
 
     def function(self, c, rel: str) -> None:
@@ -641,7 +714,11 @@ class _Walker:
         K = self.K
         k = c.kind
         if k == K.LAMBDA_EXPR:
-            self.lambda_(c, owner, label, via)
+            if self.foreign_macro(c):  # SCOPED_DRAW_EVENT(...): what it calls, the function calls
+                for ch in c.get_children():
+                    self.visit_expr(ch, owner, None)
+            else:
+                self.lambda_(c, owner, label, via)
             return
         if k == K.STRING_LITERAL:
             text = _literal_text(c.spelling)
@@ -753,21 +830,15 @@ class _Walker:
                 self.g.add_edge(Edge(owner, "calls", lid, [self.site(c, owner)],
                                      attrs={"pos": [end.line, end.column]}))
             return  # closure defined elsewhere: not resolvable to a node
-        lib = self.ci.conf.lib
-        for _ in range(8):  # specialization -> template it came from
-            t = lib.clang_getSpecializedCursorTemplate(r)
-            if t is None:
-                break
-            r = t
-        parent = r.semantic_parent
-        if parent is not None and parent.kind in self.CLASS and r.location == parent.location:
-            return  # implicit special member (ctor, dtor, operator=), located at the class
+        r = self._template_of(r)
+        if self._implicit_member(r):
+            return
         target = r.get_usr()
         if not target:
             return
         decl = r.get_definition() or r
         rel = self.project_file(decl)
-        if rel is not None and target not in self.g.nodes and self.foreign_macro(decl):
+        if rel is not None and target not in self.g.nodes and self.library_made(decl):
             rel = None
         if rel is not None:
             if target not in self.g.nodes:
@@ -837,14 +908,14 @@ def parse_tu(job: CompileJob, opts: ExtractOptions) -> dict:
     os.chdir(job.directory)  # relative -I paths in the command are relative to it
     try:
         # clang gives up at 20 errors, and then leaves templates uninstantiated
-        tu = index.parse(job.file, args=[*job.args, "-ferror-limit=0", *opts.extra_args])
+        tu = index.parse(job.file, args=[*job.args, "-ferror-limit=0", "-Wno-fatal-errors", *opts.extra_args])
     except ci.TranslationUnitLoadError as e:
         return {"file": job.file, "graph": None, "errors": [str(e)], "deps": {}, "failed": True}
     finally:
         os.chdir(cwd)
     errors = []
     for d in tu.diagnostics:
-        if d.severity >= ci.Diagnostic.Error:
+        if _loses_code(d):
             loc = d.location
             where = f"{loc.file.name}:{loc.line}" if loc.file else "?"
             errors.append(f"{where}: {d.spelling}")

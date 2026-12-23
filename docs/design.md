@@ -82,8 +82,14 @@ its inputs for freshness (see below).
   and a macro for `__builtin_verbose_trap` (`MSVC_COMPAT_ARGS`), and macros
   for the type traits clang 18 lacks (`__is_layout_compatible`, ...). Those
   answer approximately, which is enough: only the call graph is read.
-- A function whose whole text is one macro use (`GENERATED_BODY()`) belongs to
-  the project only if the macro is defined in the project.
+- An error is counted only if it can cost calls (`_loses_code`). One that a
+  `-W` option turns off is a warning by nature, whether `/WX` or clang made it
+  an error; the code was understood. The one other exception is a nested class
+  with member initializers used in a default argument, which MSVC accepts.
+- A function or lambda whose whole text is one macro use (`GENERATED_BODY()`)
+  belongs to the project only if the macro is defined there, the arguments
+  hold statements, or its body calls the project's code. A lambda left out
+  gives its calls to the function it is in.
 
 - The wheel also lacks the compiler's own headers (`stddef.h`, ...). For
   commands that are not cl-style and do not choose their own, a small probe

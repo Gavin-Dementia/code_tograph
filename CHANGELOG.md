@@ -24,6 +24,9 @@ Earlier versions: see the commits between their tags.
   `SHADER_PARAMETER`, `GENERATED_BODY`; Qt's `Q_OBJECT`) are left out; they
   counted as project functions nobody calls.
 - **MSVC 14.5x with C++20**: its headers no longer cause errors in every file.
+- Errors that cannot cost calls no longer mark the graph incomplete: warnings
+  made errors by `/WX` or `-Werror` (every file of an MSVC project using `/WX`
+  was reported), and code MSVC accepts and clang does not.
 - An error in a header is printed once, with the number of files it affects;
   `--all-errors` prints them all instead of the first 20.
 - A C++ file with more than 20 errors is still read to its end.

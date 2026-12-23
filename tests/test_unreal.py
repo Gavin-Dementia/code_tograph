@@ -235,3 +235,64 @@ def test_a_file_with_many_errors_is_read_to_its_end(tmp_path: Path):
     g, report = extract(tmp_path, ExtractOptions(root=tmp_path), jobs=1)
     assert len(report.errors["a.cpp"]) == 40
     assert ("f", "go") in {(g.nodes[e.src].name, g.nodes[e.dst].name) for e in g.edges.values() if e.relation == "calls"}
+
+
+NESTED = """\
+int limit() { return 1; }
+struct R { int get() const { return 1; } };
+%s
+class B {
+public:
+    %s
+    static bool Build(int& x, const S& s = S());
+    static R Make(int x, const S& s = S()) { return R(); }
+};
+bool B::Build(int& x, const S& s) { S t; return t.size() > 0; }
+void a() { int x = 0; B::Build(x); if (B::Build(x)) B::Make(3).get(); auto r = B::Make(4); r.get(); }
+void b() { int x = 0; B::S s; B::Build(x, s); s.size(); }
+"""
+SETTINGS = "struct %s { int A = limit(); bool C = true; int size() const { return A; } S() = default; };"
+
+
+def test_errors_that_lose_nothing_do_not_make_the_graph_incomplete(tmp_path: Path):
+    """What MSVC accepts and clang does not, as in Unreal 5.7 and its plugins."""
+    def graph(text: str, *args: str):
+        (tmp_path / "a.cpp").write_text(text, encoding="utf-8")
+        (tmp_path / "compile_commands.json").write_text(json.dumps([
+            {"directory": str(tmp_path), "file": "a.cpp", "arguments": [*args, "/c", "a.cpp"]}]), encoding="utf-8")
+        g, report = extract(tmp_path, ExtractOptions(root=tmp_path), jobs=1)
+        names = {n.id: n.name for n in g.nodes.values()}
+        return {(names[e.src], names[e.dst]) for e in g.edges.values() if e.relation == "calls"}, report.errors
+
+    cl = ("cl.exe", "/std:c++20")
+    nested, errors = graph(NESTED % ("", SETTINGS % "S"), *cl)
+    assert errors == {}
+    apart, errors = graph(NESTED % (SETTINGS % "S", "using S = ::S;"), *cl)
+    assert errors == {} and nested == apart and {("a", "Build"), ("a", "Make"), ("a", "get"), ("Build", "size")} <= nested
+
+    constant = "int g() { return 1; }\nconstexpr int f(int x) { return g(); }\nvoid h(int unused) { f(1); }\n"
+    for args in (cl, (*cl, "/WX", "/W4"), (*cl, "-Wfatal-errors")):
+        assert graph(constant, *args) == ({("f", "g"), ("h", "f")}, {})
+    # what does lose code is still reported, warnings as errors or not
+    for args in (cl, (*cl, "/WX", "/W4")):
+        assert len(graph(constant + "void k() { nope(); }\n", *args)[1]["a.cpp"]) == 1
+    assert graph('#include "missing.h"\n', *cl)[1]
+
+
+def test_code_given_to_a_library_macro_is_kept(tmp_path: Path):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "game").mkdir()
+    (tmp_path / "lib/lib.h").write_text("#define TASK(N, BODY) void N() BODY\n#define GET(N, E) int N() { E }\n#define MAKE(N) void N() {}\n"
+                                        "#define ALL(...) __VA_ARGS__\n#define WRAPPED(N) ALL(void N() {})\n#define WITH(N, E) int N() { return E; }\n"
+                                        "#define SCOPE(E) ALL([]{ struct Q { static int q() { return 2; } }; return Q::q() + E; })()\n", encoding="utf-8")
+    (tmp_path / "game/a.cpp").write_text(
+        '#include "lib.h"\nvoid real() {}\nTASK(Task, { real(); })\nGET(Got, real(); return 1;)\nMAKE(Made)\nWRAPPED(Made2)\n'
+        'int value() { return 1; }\nWITH(Uses, value())\nWITH(Made3, 1)\nvoid scoped() { SCOPE(value()); Made2(); auto l = ALL([]{ real(); }); l(); }\n', encoding="utf-8")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(tmp_path), "file": "game/a.cpp", "arguments": ["c++", "-Ilib", "-c", "game/a.cpp"]}]), encoding="utf-8")
+    g, _ = extract(tmp_path, ExtractOptions(root=tmp_path / "game"), jobs=1)
+    assert {n.name for n in g.nodes.values() if n.kind == "function"} == {
+        "real", "Task", "Got", "value", "Uses", "scoped"}
+    calls = {(g.nodes[e.src].name.split("@")[0], g.nodes[e.dst].name.split("@")[0]) for e in g.edges.values() if e.relation == "calls"}
+    assert calls == {("Task", "real"), ("Got", "real"), ("Uses", "value"), ("scoped", "value"),
+                     ("scoped", "lambda"), ("lambda", "real")}
