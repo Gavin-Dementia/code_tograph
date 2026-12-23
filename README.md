@@ -56,7 +56,8 @@ include/vulkan/  (2)
 ## Quick start
 
 Needs [uv](https://docs.astral.sh/uv/getting-started/installation/) and a
-CMake build directory with `compile_commands.json` (Ninja or Makefiles).
+CMake build directory with `compile_commands.json` (Ninja or Makefiles). On
+Linux and macOS, clang or gcc must be installed too.
 
 ```
 /plugin install code-tograph --marketplace Gavin-Dementia/code_tograph

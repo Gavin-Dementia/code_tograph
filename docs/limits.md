@@ -12,8 +12,11 @@ What is decided at run time is not in the graph.
 | Calls through `std::function` and function pointers are not resolved (except Vulkan `PFN_vk*`) | a lambda note shows where it is registered, not when it runs; `callees` of a dispatcher ends with a note that such calls are not recorded | a [`[[dispatch]]` rule](setup.md#registry-dispatch-dispatch) adds inferred "may run" edges, marked as inferred everywhere |
 | Virtual calls point at the declared method, not every override | `callers` of an override can miss calls made through the base class | query the base method too |
 | Calls produced by macros are attributed to the expansion site | the call sits in the function using the macro | — |
+| Calls in a template that depend on its type (`t.draw()`) have no target | `callers` lists the places using the same name as "maybe also at"; `status` counts them | — |
+| A file with parse errors may lack calls | every answer, the viewer and the vault index say the graph is incomplete; `status` lists the files | fix the errors, usually a missing header, and build again |
 | GLSL calls are resolved by name and argument count (no type inference), through `#include`s | overloads with the same argument count may be confused | — |
 | Needs `compile_commands.json` | the Visual Studio and Xcode generators do not write it | configure a second build directory with Ninja (see [setup](setup.md#project-setup)) |
 | The PyPI `libclang` wheel is clang 18 | for MSVC command lines the tool adds two defines so recent MSVC STL headers accept it | `--extra-arg` for more; details in the [design notes](design.md) |
+| The wheel has no compiler headers of its own (`stddef.h`, ...) | outside MSVC they are taken from the clang or gcc on `PATH`; a warning says so when there is none | install clang, or `--extra-arg=-resource-dir=<dir>` |
 | Change tracking since a git ref reads removed functions from the diff | a method in a class body whose parameters span several lines is not seen as removed | use the default, build-to-build baseline ([details](changes.md#limits-of-the-git-mode)) |
 | A moved function is paired by name | when two functions with the same name are added in one change, neither is paired | the plain added / removed entries are still listed |

@@ -5,7 +5,7 @@
     glsl      = ["shaders"]                # optional
     only      = []                         # optional path prefixes
     externals = "vulkan"                   # optional: none | vulkan | all
-    exclude   = ["third_party", "out", "build"]
+    exclude   = ["third_party", "build"]     # optional: replaces the default list of folder names
     extra_args = []
     jobs      = 8                          # optional
     diagrams  = true                       # optional: Mermaid flowcharts + overview/ canvases

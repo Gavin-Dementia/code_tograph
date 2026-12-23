@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from .analysis import entry_points, never_called
+from .analysis import entry_points, incomplete, never_called
 from .changes import affected, by_folder, explain, moved_words, summary as change_summary
 from .modules import (build_modules, canvas as modules_canvas, change_counts, changed_label, edge_words,
                       depth_of, module_for, note_name as module_note)
@@ -503,6 +503,9 @@ class _Renderer:
         rec = g.meta.get("changes")
         if rec:
             body += f"\nChanges: {change_summary(rec)} - see [[changes]].\n"
+        warn = incomplete(g)
+        if warn:
+            body += f"\n> [!warning] {warn}\n> `code-tograph-query status` lists the files.\n"
         if self.modules:
             body += self.section("Modules (folders)", [
                 f"- {self.module_link(k)} - {len(m.functions)} functions"

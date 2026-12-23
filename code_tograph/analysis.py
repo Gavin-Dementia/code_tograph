@@ -9,6 +9,16 @@ from .model import Graph, Node
 REACHING = ("calls", "dispatches")
 
 
+def incomplete(g: Graph) -> str | None:
+    """One line when some C++ files did not parse cleanly, else None: what
+    is missing from the graph is then not proof that it does not exist."""
+    p = g.meta.get("parse") or {}  # absent in older graphs
+    n, total = len(p.get("errors") or {}), p.get("tus", 0)
+    if not n:
+        return None
+    return f"incomplete graph: {n} of {total} C++ files had parse errors, so calls may be missing"
+
+
 def _is_stage_main(n: Node) -> bool:
     return n.attrs.get("lang") == "glsl" and n.name == "main"
 

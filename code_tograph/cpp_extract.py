@@ -12,6 +12,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,7 +21,9 @@ from pathlib import Path
 from .fileio import write_atomic
 from .model import Edge, Graph, Node
 
-DEFAULT_EXCLUDE = ("third_party", "out", "build")
+# Directory names holding other people's code or build output. ``_deps`` is
+# where CMake's FetchContent puts what it downloads.
+DEFAULT_EXCLUDE = ("third_party", "external", "extern", "vendor", "_deps", "out", "build")
 
 # Added to cl-style commands: libclang (PyPI wheel, clang 18) is older than
 # what recent MSVC STL headers require. These only relax version checks so
@@ -49,12 +53,25 @@ class ExtractOptions:
     externals: str = "vulkan"  # none | vulkan | all
     only: list[str] = field(default_factory=list)  # project-relative path prefixes
     extra_args: list[str] = field(default_factory=list)  # appended to every TU's command
+    build_dir: Path | None = None  # not project code if it is a separate build tree
 
     def __post_init__(self) -> None:
         self.root = Path(self.root).resolve()
         if self.externals not in EXTERNALS_MODES:
             raise ValueError(f"externals must be one of {EXTERNALS_MODES}")
         self.only = [p.replace("\\", "/").strip("/") for p in self.only]
+        # Only a CMake build tree of its own: a compile_commands.json can also
+        # lie next to the sources (an in-source build, bear, a copy).
+        b = Path(self.build_dir).resolve() if self.build_dir else None
+        own_tree = b is not None and (b / "CMakeCache.txt").is_file() and not (b / "CMakeLists.txt").is_file()
+        self._build_rel = _rel_inside(str(b), str(self.root)) if own_tree else None
+
+    def excluded(self, rel: str) -> bool:
+        """Is this project-relative file third-party code or build output?"""
+        if any(p in self.exclude for p in rel.split("/")[:-1]):
+            return True
+        b = self._build_rel
+        return b is not None and os.path.normcase(rel).startswith(os.path.normcase(b + "/"))
 
     def in_only(self, rel: str) -> bool:
         return not self.only or any(rel == p or rel.startswith(p + "/") for p in self.only)
@@ -67,6 +84,8 @@ class ExtractReport:
     errors: dict[str, list[str]] = field(default_factory=dict)  # rel file -> messages
     failed: list[str] = field(default_factory=list)  # TUs libclang could not load
     inputs: set[str] = field(default_factory=set)  # project files the graph depends on
+    unresolved: list[list[str]] = field(default_factory=list)  # [name, "file:line"] of calls without a target
+    warnings: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -192,6 +211,81 @@ def load_compile_commands(build_dir: Path | str) -> list[CompileJob]:
 
 
 # ---------------------------------------------------------------------------
+# the compiler's own headers
+
+# stddef.h, stdarg.h, ... belong to the compiler, not to the C++ library, and
+# the PyPI libclang wheel does not ship them. MSVC brings its own; elsewhere
+# every file including a standard header would stop at the first of them.
+_BUILTIN_HEADERS = "#include <stddef.h>\n#include <stdarg.h>\n#include <float.h>\n"
+# the wheel is clang 18, so headers of that version first
+_CLANGS = ("clang-18", "clang", "clang-19", "clang-20", "clang-21", "clang-22", "clang-17", "clang-16")
+_GCCS = ("gcc", "g++", "cc")
+NO_BUILTIN_HEADERS = (
+    "the compiler's own headers (stddef.h, ...) were not found, so files including standard headers will be "
+    "incomplete: install clang (or gcc) and build again, or give their place with --extra-arg=-resource-dir=<dir>"
+)
+
+
+def _finds_builtin_headers(args: list[str]) -> bool:
+    ci = _ci()
+    try:
+        tu = ci.Index.create().parse("code_tograph_probe.cpp", args=["-xc++", *args],
+                                     unsaved_files=[("code_tograph_probe.cpp", _BUILTIN_HEADERS)])
+    except ci.TranslationUnitLoadError:
+        return False
+    return not any(d.severity >= ci.Diagnostic.Error for d in tu.diagnostics)
+
+
+def _ask(compiler: str, flag: str) -> str | None:
+    exe = shutil.which(compiler)
+    if exe is None:
+        return None
+    try:
+        r = subprocess.run([exe, flag], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = r.stdout.strip()
+    return out if r.returncode == 0 and os.path.isabs(out) else None
+
+
+def builtin_header_args() -> list[str] | None:
+    """Arguments that let libclang find ``stddef.h`` and friends: [] when it
+    already does, None when no compiler on PATH has them. clang's are tried
+    first: gcc's work too, except its SIMD ones (``immintrin.h``)."""
+    if _finds_builtin_headers([]):
+        return []
+    for name in _CLANGS:
+        d = _ask(name, "-print-resource-dir")
+        if d and _finds_builtin_headers([f"-resource-dir={d}"]):
+            return [f"-resource-dir={d}"]
+    for name in _GCCS:
+        d = _ask(name, "-print-file-name=include")
+        # after the system directories: libc++ wants its own stddef.h first
+        if d and _finds_builtin_headers(["-idirafter", d]):
+            return ["-idirafter", d]
+    return None
+
+
+def _add_builtin_headers(jobs: list[CompileJob], opts: ExtractOptions) -> list[str]:
+    """Complete the gcc / clang style commands. cl-style ones are left alone
+    (MSVC has these headers), and so are commands choosing their own.
+    Returns warnings."""
+    def own(args: list[str]) -> bool:
+        return any(a.startswith(("-resource-dir", "-nobuiltininc", "-nostdinc")) for a in args)
+
+    need = [j for j in jobs if "--driver-mode=cl" not in j.args and not own(j.args)]
+    if not need or own(opts.extra_args):
+        return []
+    found = builtin_header_args()
+    if found is None:
+        # the extra arguments may name them in another way (-isystem <dir>)
+        return [] if _finds_builtin_headers(list(opts.extra_args)) else [NO_BUILTIN_HEADERS]
+    for j in need:
+        j.args = [*j.args, *found]
+    return []
+
+
+# ---------------------------------------------------------------------------
 # per-TU walk (runs in workers)
 
 
@@ -221,6 +315,7 @@ class _Walker:
         self.root = os.path.normcase(str(opts.root))
         self._file_cache: dict[str, tuple[str | None, bool]] = {}
         self._lambda_ids: dict[str, int] = {}
+        self.unresolved: set[tuple[str, str]] = set()  # (name, "file:line") of calls without a target
         # (file, line, column) of a lambda -> its node id, so a call to the
         # closure's operator() links to the lambda node
         self._lambda_at: dict[tuple[str, int, int], str] = {}
@@ -243,9 +338,7 @@ class _Walker:
         res: tuple[str | None, bool] = (None, False)
         if norm == self.root or norm.startswith(self.root + os.sep):
             rel = os.path.relpath(abs_, str(self.opts.root)).replace("\\", "/")
-            parts = rel.split("/")
-            excluded = any(p in self.opts.exclude for p in parts[:-1])
-            res = (rel, not excluded)
+            res = (rel, not self.opts.excluded(rel))
         self._file_cache[name] = res
         return res
 
@@ -433,6 +526,7 @@ class _Walker:
         K = self.K
         r = c.referenced
         if r is None:
+            self.unresolved_call(c)
             return
         if r.kind in (K.FIELD_DECL, K.VAR_DECL, K.PARM_DECL):
             self.pfn_call(c, owner, r)
@@ -481,6 +575,16 @@ class _Walker:
         end = c.extent.end
         self.g.add_edge(Edge(owner, "calls", target, [self.site(c, owner)],
                              attrs={"pos": [end.line, end.column]}))
+
+    def unresolved_call(self, c) -> None:
+        """A call the compiler gives no target for: inside a template, what
+        ``t.draw()`` calls depends on the type ``t`` gets."""
+        callee = next(iter(c.get_children()), None)
+        text = " ".join(t.spelling for t in callee.get_tokens()) if callee is not None else ""
+        m = re.search(r"([A-Za-z_]\w*)(?: <.*>)?$", text)
+        rel = self.project_file(c)
+        if m and rel:
+            self.unresolved.add((m.group(1), f"{rel}:{c.location.line}"))
 
     def pfn_call(self, c, owner: str, r) -> None:
         """Call through a Vulkan function pointer (``PFN_vkX`` typed field or
@@ -531,12 +635,14 @@ def parse_tu(job: CompileJob, opts: ExtractOptions) -> dict:
             where = f"{loc.file.name}:{loc.line}" if loc.file else "?"
             errors.append(f"{where}: {d.spelling}")
     g = Graph()
-    _Walker(opts, job.directory, g).walk_tu(tu)
+    walker = _Walker(opts, job.directory, g)
+    walker.walk_tu(tu)
     deps = {job.file: _mtime(job.file)}
     for inc in tu.get_includes():
         p = os.path.normpath(os.path.join(job.directory, inc.include.name))
         deps[p] = _mtime(p)
-    return {"file": job.file, "graph": g.to_dict(), "errors": errors, "deps": deps, "failed": False}
+    return {"file": job.file, "graph": g.to_dict(), "errors": errors, "deps": deps, "failed": False,
+            "unresolved": sorted(map(list, walker.unresolved))}
 
 
 def _mtime(p: str) -> int:
@@ -576,7 +682,8 @@ EXTRACTOR_VERSION = _extractor_version()
 
 
 def _opts_key(opts: ExtractOptions) -> str:
-    return json.dumps([EXTRACTOR_VERSION, str(opts.root), list(opts.exclude), opts.externals, opts.only, opts.extra_args])
+    return json.dumps([EXTRACTOR_VERSION, str(opts.root), list(opts.exclude), opts.externals, opts.only, opts.extra_args,
+                       opts._build_rel])
 
 
 def _cache_path(cache_dir: Path, job: CompileJob, opts: ExtractOptions) -> Path:
@@ -681,10 +788,11 @@ def extract(build_dir: Path | str, opts: ExtractOptions, jobs: int | None = None
     todo: list[CompileJob] = []
     for j in compile_jobs:
         r = _rel_inside(j.file, str(opts.root))
-        if r is not None and not any(p in opts.exclude for p in r.split("/")[:-1]) and opts.in_only(r):
+        if r is not None and not opts.excluded(r) and opts.in_only(r):
             todo.append(j)
 
     report = ExtractReport()
+    report.warnings += _add_builtin_headers(todo, opts)
     results: list[dict] = []
     pending: list[CompileJob] = []
     cdir = Path(cache_dir) if cache_dir else None
@@ -715,12 +823,14 @@ def extract(build_dir: Path | str, opts: ExtractOptions, jobs: int | None = None
         _prune_cache(cdir, {_cache_path(cdir, j, opts) for j in todo})
 
     graph = Graph()
+    unresolved: set[tuple[str, str]] = set()  # a header's call is seen from many TUs
     for res in sorted(results, key=lambda r: r["file"]):
         rel = os.path.relpath(res["file"], str(opts.root)).replace("\\", "/")
         if res["failed"]:
             report.failed.append(rel)
         if res["errors"]:
             report.errors[rel] = res["errors"]
+        unresolved.update(map(tuple, res.get("unresolved", [])))
         if res["graph"]:
             graph.merge(Graph.from_dict(res["graph"]))
         root_norm = os.path.normcase(os.path.normpath(str(opts.root)))
@@ -729,4 +839,5 @@ def extract(build_dir: Path | str, opts: ExtractOptions, jobs: int | None = None
             d = os.path.normcase(os.path.normpath(dep))
             if d.startswith(root_norm + os.sep):
                 report.inputs.add(os.path.normpath(dep))
+    report.unresolved = sorted(map(list, unresolved))
     return graph.finalize(), report

@@ -29,7 +29,7 @@ With a `.code_tograph.toml` in the project, `--graph` is not needed.
 | `unused` | never-called functions: possibly unused vs called implicitly (operators, constructors) |
 | `find <text>` | functions, classes and shaders whose name contains the text |
 | `math` | formulas and the functions implementing / using them; see [formulas](formulas.md) |
-| `status` | have the C++/GLSL sources the graph was built from changed? (other edits do not count) |
+| `status` | have the C++/GLSL sources the graph was built from changed? (other edits do not count) Also which files did not parse, and how many calls have no target |
 
 `--help` after any command lists its options (`--limit`, `--top`, `--depth`, ...).
 
@@ -82,6 +82,26 @@ list are not always increasing: a call spread over several lines comes after
 the calls in its arguments. A call site in another file than the function
 (a default argument declared in a header) is written `path:line` instead of
 `L<line>`.
+
+## Incomplete graphs
+
+A C++ file that did not parse cleanly (often a missing header) may lack calls.
+Every answer about calls then ends with a line like
+
+```text
+warning: incomplete graph: 2 of 40 C++ files had parse errors, so calls may be missing (`status` lists them)
+```
+
+and "no callers in the project" becomes "no callers found". Fix the errors
+`status` shows and build again.
+
+Some calls have no target even in code that parses: in a template, what
+`t.draw()` calls depends on the type. `callers Renderer::draw` lists such calls
+using the same name, without claiming they reach it:
+
+```text
+  ? maybe also at src/scene/visit.h:42  [same name, target not resolved]
+```
 
 ## Exit codes
 

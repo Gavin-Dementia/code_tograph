@@ -8,6 +8,10 @@
 browser, offline, with no server. (`code-tograph serve` serves the vault on
 127.0.0.1 for browser tools that cannot open `file://` pages.)
 
+When some C++ files did not parse, a line above the search box says the graph
+is incomplete; hover over it for the files (see
+[incomplete graphs](queries.md#incomplete-graphs)).
+
 ## Opening page: where the changes are
 
 ![Viewer opening on the changes](images/viewer-changes.png)

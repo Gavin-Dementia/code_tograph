@@ -53,7 +53,7 @@ its inputs for freshness (see below).
   tokenized with Windows rules on Windows). Output-only flags are dropped;
   `cl.exe` / `clang-cl` commands are parsed with `--driver-mode=cl`.
 - Only cursors in files under the project root and outside excluded dirs
-  (`third_party`, `out`, `build` by default) become nodes.
+  (`DEFAULT_EXCLUDE`, and a separate CMake build directory) become nodes.
 - `CALL_EXPR` -> `cursor.referenced`: chained calls give one edge per link;
   template specializations are mapped back to their template; implicit
   special members (compiler-generated constructors, `operator=`) are
@@ -72,6 +72,17 @@ its inputs for freshness (see below).
   clangs older than 22 (`STL1000`) and use `__builtin_verbose_trap`. For
   `cl` commands the tool adds `-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`
   and a macro for `__builtin_verbose_trap` (`MSVC_COMPAT_ARGS`).
+
+- The wheel also lacks the compiler's own headers (`stddef.h`, ...). For
+  commands that are not cl-style and do not choose their own, a small probe
+  checks whether libclang finds them; if not, `builtin_header_args` takes
+  clang's (`-resource-dir`, version 18 first) or else gcc's (`-idirafter`,
+  after libc++'s wrappers) and adds them to the commands.
+- What the graph misses is kept in it: `meta.parse` (number of TUs, first error
+  of each one with errors) and `meta.unresolved_calls` (`[name, "file:line"]` of
+  calls without a target, e.g. type-dependent ones in templates).
+  `analysis.incomplete()` is the one line every output shows. Only C++ is
+  covered; GLSL parse errors are printed by the build.
 
 ## GLSL (`glsl_extract.py`)
 

@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from .config import find_config, load_config
 from .changes import affected, by_folder, explain, git_changes, moved_words, summary as change_summary
 from .modules import build_modules, change_counts, changed_label, cycles, depth_of, size_words
-from .analysis import class_fan_in, entry_points, fan_in, fan_out, never_called
+from .analysis import class_fan_in, entry_points, fan_in, fan_out, incomplete, never_called
 from .freshness import check
 from .diagrams import Diagrams
 from .model import Edge, Graph, Node, site_label, site_where
@@ -168,12 +168,17 @@ def cmd_callers(g: Graph, args, out) -> int:
     incl = g.in_edges(shader.id, ["includes"]) if shader else []
     for e in sorted(incl, key=lambda e: names(e.src)):
         print(f"  <- included by {names(e.src)}", file=out)
+    # calls without a target that use this name: in a template, or in code that did not parse
+    maybe = [at for name, at in g.meta.get("unresolved_calls") or [] if name == n.name]
+    if maybe:
+        more = f", … (+{len(maybe) - 5})" if len(maybe) > 5 else ""
+        print(f"  ? maybe also at {', '.join(maybe[:5])}{more}  [same name, target not resolved]", file=out)
     if not edges and not runs and not loads and not incl:
         if shader is not None:
             print(f"  (no C++ .spv literal loading {names(shader.id)} and no shader including it was found; "
                   "a path built at run time is not seen)", file=out)
         else:
-            print("  (no callers in the project)", file=out)
+            print("  (no callers found)" if maybe or incomplete(g) else "  (no callers in the project)", file=out)
         return 1
     return 0
 
@@ -598,6 +603,18 @@ def cmd_status(g: Graph, args, out) -> int:
     root = str(g.meta.get("project_root", ""))
     graph_commit = g.meta.get("source_commit")
     print(f"graph: {g.meta.get('generated_at', '?')} from {root} at {graph_commit or '?'}", file=out)
+    warn = incomplete(g)
+    if warn:
+        print(f"{warn}:", file=out)
+        errors = g.meta["parse"]["errors"]
+        for k, e in list(errors.items())[:20]:
+            print(f"  {k}: {e}", file=out)
+        if len(errors) > 20:
+            print(f"  ... {len(errors) - 20} more", file=out)
+    un = g.meta.get("unresolved_calls")
+    if un:
+        print(f"{len(un)} call{'s' if len(un) > 1 else ''} without a target (what a template calls depends on its "
+              "type); `callers` lists those using the same name", file=out)
     f = check(g.meta)
     if f is not None:
         n = len(g.meta["inputs"])
@@ -719,7 +736,12 @@ def main(argv: list[str] | None = None) -> int:
     g = _load(args.graph, out)
     if g is None:
         return 2
-    return args.fn(g, args, out)
+    rc = args.fn(g, args, out)
+    warn = incomplete(g)
+    # after every answer about calls; `status` has the details
+    if warn and rc != 2 and args.cmd not in ("status", "find", "math"):
+        print(f"warning: {warn} (`status` lists them)", file=out)
+    return rc
 
 
 if __name__ == "__main__":

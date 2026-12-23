@@ -11,7 +11,7 @@ import json
 from importlib import resources
 from pathlib import Path
 
-from .analysis import entry_points, never_called
+from .analysis import entry_points, incomplete, never_called
 from .changes import moved_words
 from .diagrams import Diagrams
 from .model import Graph, Node
@@ -128,6 +128,8 @@ def build_data(g: Graph, paths: dict[str, str], diag: Diagrams, vault_name: str 
         "root": str(g.meta.get("project_root", "")).replace("\\", "/").rstrip("/"),
         "commit": g.meta.get("source_commit") or "",
         "vault": vault_name,
+        "warn": incomplete(g) or "",
+        "warnFiles": [f"{f}: {e}" for f, e in ((g.meta.get("parse") or {}).get("errors") or {}).items()][:20],
         "nodes": nodes, "R": R, "L": L,
         "entries": entries, "never": never, "classes": classes, "shaders": shaders,
         "start": ix.get(start) if start else None,

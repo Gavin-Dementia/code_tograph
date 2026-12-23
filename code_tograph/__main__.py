@@ -6,7 +6,8 @@ the command line override it.
 
 Exit codes: 0 vault written, 2 bad input (no compile_commands.json, bad
 root), 3 extraction produced nothing usable, 4 vault could not be written,
-5 vault written but @math tags have errors (e.g. a slug defined twice).
+5 vault written but @math tags have errors (e.g. a slug defined twice),
+6 vault written but more than half of the C++ files had parse errors.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .analysis import incomplete
 from .config import find_config, load_config
 from .cpp_extract import DEFAULT_EXCLUDE, EXTERNALS_MODES, ExtractOptions, extract
 from .glsl_extract import GlslOptions, extract_glsl, link_shader_loads
@@ -34,6 +36,7 @@ KNOWN_LIMITS = [
     "(a [[dispatch]] rule in .code_tograph.toml adds inferred 'may run' edges).",
     "Virtual calls point at the declared method, not every override.",
     "Calls produced by macros are attributed to the expansion site.",
+    "Calls in a template that depend on its type have no target; `status` counts them.",
 ]
 
 
@@ -182,7 +185,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         rc = run(args)
     if rc and args.warn_only:
-        print(f"code_tograph: warning: vault not updated (exit code {rc}); the build itself is fine",
+        what = "vault written, with the problems above" if rc in (5, 6) else "vault not updated"
+        print(f"code_tograph: warning: {what} (exit code {rc}); the build itself is fine",
               file=sys.stderr)
         return 0
     return rc
@@ -222,7 +226,7 @@ def run(args: argparse.Namespace) -> int:
         return 2
     opts = ExtractOptions(root=root, exclude=tuple(args.exclude or DEFAULT_EXCLUDE),
                           externals=args.externals, only=args.only,
-                          extra_args=args.extra_arg)
+                          extra_args=args.extra_arg, build_dir=build_dir)
     cache = None if args.no_cache else args.vault.resolve() / ".code_tograph" / "cache"
     try:
         graph, report = extract(build_dir, opts, jobs=args.jobs, cache_dir=cache,
@@ -233,6 +237,8 @@ def run(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
 
+    for w in report.warnings:
+        print(f"code_tograph: warning: {w}", file=sys.stderr)
     for f in report.failed:
         print(f"code_tograph: libclang could not load {f}", file=sys.stderr)
     for f, errs in report.errors.items():
@@ -289,6 +295,9 @@ def run(args: argparse.Namespace) -> int:
         "externals": args.externals,  # which library calls were recorded
         "module_depth": getattr(args, "module_depth", None) or 2,
         "limits": KNOWN_LIMITS,
+        # so that answers can say what the graph is missing (analysis.incomplete)
+        "parse": {"tus": total, "errors": {f: errs[0] for f, errs in sorted(report.errors.items())}},
+        "unresolved_calls": report.unresolved,
     })
     add_body_hashes(graph, root)
     changes = _changes(args, graph, root)
@@ -317,6 +326,9 @@ def run(args: argparse.Namespace) -> int:
           f"{len(report.errors)} TUs with errors{wrote} ({time.monotonic() - t0:.1f}s)")
     if changes is not None:
         print(f"changes: {change_summary(changes)}")
+    if len(report.errors) * 2 > total:
+        print(f"code_tograph: error: {incomplete(graph)}; fix the errors above, then build again", file=sys.stderr)
+        return 6
     return 5 if math.errors else 0
 
 

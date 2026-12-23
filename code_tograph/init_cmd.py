@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import FILENAME
+from .cpp_extract import DEFAULT_EXCLUDE
 from .glsl_extract import STAGES
 
 USABLE = ("Ninja", "Ninja Multi-Config", "Unix Makefiles", "MinGW Makefiles", "MSYS Makefiles",
@@ -71,7 +72,7 @@ def find_shader_dirs(root: Path, build_dirs: list[Path]) -> list[Path]:
         depth = len(d.relative_to(root.resolve()).parts)
         dirnames[:] = sorted(x for x in dirnames
                              if x not in SKIP_DIRS and depth < MAX_DEPTH and (d / x).resolve() not in builds
-                             and x not in ("third_party", "external", "extern", "vendor", "out", "build"))
+                             and x not in DEFAULT_EXCLUDE)
         if any(Path(f).suffix.lower() in exts for f in filenames):
             if not any(d == h or h in d.parents for h in hits):
                 hits.append(d)

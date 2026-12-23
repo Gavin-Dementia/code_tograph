@@ -144,6 +144,12 @@ Query exit codes: 0 answered; 1 answered but empty (no matches, no callers
 not answer (unknown or ambiguous name, no graph, bad settings: the message
 says which).
 
+A last line `warning: incomplete graph: ...` means some C++ files did not
+parse: say so with the answer, never conclude "nothing calls it" or "unused"
+from such a graph, and show the errors `CGQ status` lists. `? maybe also at`
+lines are calls with the same name whose target is not resolved (templates):
+read those places before saying who calls it.
+
 Answer from the command output (it is short on purpose; don't read
 `graph.json` directly). Cite call sites as `file:line`; a site already
 written `path:line` is in another file than the function (e.g. a default
@@ -201,7 +207,9 @@ the machine.
 `CG` prints one summary line (`N functions, ... TUs parsed / cached, notes:
 written / unchanged ...`) and exits 0. Other exit codes: 2 bad settings or
 no `compile_commands.json`, 3 nothing could be parsed, 4 vault not
-writable, 5 vault written but `@math` tags have errors. Report errors and
+writable, 5 vault written but `@math` tags have errors, 6 vault written but more
+than half of the C++ files had parse errors (fix those before using the
+graph). Report errors and
 per-file parse errors as printed; do not retry blindly.
 
 ## Drafting formula tags (`/code-tograph math draft <file>`)

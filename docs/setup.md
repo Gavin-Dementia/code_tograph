@@ -74,7 +74,11 @@ from the second build on, when the way bodies are hashed changed.
    says which ones are usable, explains how to turn the export on, and
    prints the settings below (`--write` creates the file; it never
    overwrites one).
-2. Optional: a `.code_tograph.toml` at the project root, so commands need no
+2. On Linux and macOS, have clang (or gcc) installed: libclang from PyPI comes
+   without the compiler's own headers (`stddef.h`, ...), so code_tograph
+   takes them from there and warns if it finds none. clang is better: gcc's
+   SIMD headers (`immintrin.h`) do not parse. MSVC builds need nothing.
+3. Optional: a `.code_tograph.toml` at the project root, so commands need no
    arguments (see below).
 
 The tool never modifies your project. Re-runs re-parse only translation
@@ -89,6 +93,7 @@ build_dir = "build"          # directory with compile_commands.json
 vault     = "../my-vault"    # where the Obsidian vault is written
 glsl      = ["shaders"]      # optional: GLSL source dirs (also the #include path)
 # only      = ["src/render"] # optional: restrict to sub-trees
+# exclude   = ["third_party", "libs"] # folder names to skip, replacing the default list (below)
 # externals = "vulkan"       # none | vulkan | all: which outside calls become notes
 # diagrams  = true           # Mermaid flowcharts + overview/ canvases
 # hide_trivial = true        # leave getters (no calls, <= 5 lines) out of the flowcharts
@@ -97,6 +102,12 @@ glsl      = ["shaders"]      # optional: GLSL source dirs (also the #include pat
 # module_depth = 2           # folder levels per module, after src/ or include/
 # changes_since = "main"     # mark changes since a git ref instead of since the previous build
 ```
+
+Skipped by default, at any depth: folders named `third_party`, `external`,
+`extern`, `vendor`, `_deps`, `out` and `build`. `exclude` replaces that list,
+so repeat the names you still want skipped. A CMake build
+directory is always skipped, whatever it is called, unless it also holds the
+sources.
 
 ### Registry dispatch (`[[dispatch]]`)
 
@@ -146,6 +157,13 @@ Useful build options:
 | `--no-cache` | re-parse every translation unit |
 | `--extra-arg <arg>` | an extra compiler argument for libclang (repeatable), e.g. `-DSOME_DEFINE` |
 | `--warn-only` | always exit 0 (for build hooks) |
+
+A build exits 0 when the graph was written, 2 for bad settings or no
+`compile_commands.json`, 3 when nothing could be parsed, 4 when the vault could
+not be written, 5 when it was written but `@math` tags have errors, and 6 when
+it was written but more than half of the C++ files had parse errors. With
+fewer broken files it exits 0, and [queries](queries.md#incomplete-graphs) and
+the viewer say what is missing.
 
 `code-tograph serve` serves the vault on 127.0.0.1 for browser tools that
 cannot open `file://` pages.

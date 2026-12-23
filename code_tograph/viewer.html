@@ -22,6 +22,7 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 #side { background: var(--bg2); display: flex; flex-direction: column; min-height: 0; }
 #side .head { padding: 12px 14px 0; font-weight: 600; }
 #side .head small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; word-break: break-all; }
+#warn { margin: 8px 10px 0; padding: 6px 10px; border: 1px solid var(--lambda); border-radius: 6px; font-size: 12px; }
 #q { margin: 10px; padding: 6px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; color: var(--text); outline: none; font: inherit; }
 #q:focus { border-color: var(--accent); }
 #list { overflow: auto; flex: 1; padding: 0 6px 12px; }
@@ -111,6 +112,7 @@ button:disabled { opacity: .4; cursor: default; border-color: var(--border); }
 <div id="app">
   <div id="side">
     <div class="head">code_tograph<small id="proj"></small></div>
+    <div id="warn" hidden></div>
     <input id="q" placeholder="Search functions, classes, shaders" autocomplete="off" spellcheck="false">
     <div id="list"></div>
   </div>
@@ -555,6 +557,7 @@ $("q").addEventListener("keydown", e => {
 
 // ---- start ----
 try { if (localStorage.getItem("code_tograph.theme") === "light") $("theme").onclick(); } catch (_) {}
+if (D.warn) { $("warn").hidden = false; $("warn").textContent = "\u26a0 " + D.warn; $("warn").title = (D.warnFiles || []).join("\n"); }
 $("proj").textContent = (D.root || "") + (D.commit ? " @ " + D.commit : "");
 list();
 // next-change button, legend, resizing
