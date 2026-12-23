@@ -12,6 +12,7 @@ What is decided at run time is not in the graph.
 | Calls through `std::function` and function pointers are not resolved (except Vulkan `PFN_vk*`) | a lambda note shows where it is registered, not when it runs; `callees` of a dispatcher ends with a note that such calls are not recorded | a [`[[dispatch]]` rule](setup.md#registry-dispatch-dispatch) adds inferred "may run" edges, marked as inferred everywhere |
 | Virtual calls point at the declared method, not every override | `callers` of an override can miss calls made through the base class | query the base method too |
 | Calls produced by macros are attributed to the expansion site | the call sits in the function using the macro | — |
+| Functions made by a library's macro are left out | `GENERATED_BODY()`, `SHADER_PARAMETER(...)` or `Q_OBJECT` add no functions to the graph; those of the project's own macros are kept | — |
 | Calls in a template that depend on its type (`t.draw()`) have no target | `callers` lists the places using the same name as "maybe also at"; `status` counts them | — |
 | A file with parse errors may lack calls | every answer, the viewer and the vault index say the graph is incomplete; `status` lists the files | fix the errors, usually a missing header, and build again |
 | Shader calls (GLSL, HLSL) are resolved by name and argument count (no type inference), through `#include`s | overloads with the same argument count may be confused; methods (`light.shade()`) are not linked | — |

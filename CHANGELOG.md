@@ -20,6 +20,13 @@ Earlier versions: see the commits between their tags.
   shader class to its function in the `.usf`, and the C++ functions using the
   class to it as well. `code-tograph init` knows Unreal projects; see
   [setup](docs/setup.md#unreal-engine).
+- Functions made by a library's macro in project code (Unreal's
+  `SHADER_PARAMETER`, `GENERATED_BODY`; Qt's `Q_OBJECT`) are left out; they
+  counted as project functions nobody calls.
+- **MSVC 14.5x with C++20**: its headers no longer cause errors in every file.
+- An error in a header is printed once, with the number of files it affects;
+  `--all-errors` prints them all instead of the first 20.
+- A C++ file with more than 20 errors is still read to its end.
 - `path` and `impact` go through shader loads, from C++ into shader code.
 - Commands in response files (`@file`) are read; `build_dir` may name the file
   listing the commands. Folders named `Intermediate` are skipped.

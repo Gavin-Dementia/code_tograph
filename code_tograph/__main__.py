@@ -99,9 +99,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--module-depth", type=int, default=None,
                    help="folder levels per module, after src/ or include/ (default: 2)")
     p.add_argument("--graph-only", type=Path, metavar="FILE", help="write graph.json to FILE and skip the vault")
+    p.add_argument("--all-errors", action="store_true", help="print every C++ parse error, not the first 20")
     p.add_argument("--warn-only", action="store_true",
                    help="always exit 0 (failures become warnings); used when run on every build")
     return p
+
+
+def _print_errors(errors: dict[str, list[str]], limit: int | None = 20) -> None:
+    """Each error once: one in a header comes back in every file including it."""
+    files: dict[str, list[str]] = {}
+    for f, errs in errors.items():
+        for e in dict.fromkeys(errs):
+            files.setdefault(e, []).append(f)
+    if not files:
+        return
+    print(f"code_tograph: {len(files)} different error{'s' if len(files) > 1 else ''} in {len(errors)} "
+          f"file{'s' if len(errors) > 1 else ''}:", file=sys.stderr)
+    for e, fs in sorted(files.items(), key=lambda x: -len(x[1]))[:limit]:
+        print(f"    {e}  [{fs[0] if len(fs) == 1 else f'{len(fs)} files'}]", file=sys.stderr)
+    if limit is not None and len(files) > limit:
+        print(f"    ... {len(files) - limit} more; --all-errors prints them", file=sys.stderr)
 
 
 def apply_config(args: argparse.Namespace) -> str | None:
@@ -250,12 +267,7 @@ def run(args: argparse.Namespace) -> int:
         print(f"code_tograph: warning: {w}", file=sys.stderr)
     for f in report.failed:
         print(f"code_tograph: libclang could not load {f}", file=sys.stderr)
-    for f, errs in report.errors.items():
-        print(f"code_tograph: {f}: {len(errs)} error(s)", file=sys.stderr)
-        for e in errs[:5]:
-            print(f"    {e}", file=sys.stderr)
-        if len(errs) > 5:
-            print(f"    ... {len(errs) - 5} more", file=sys.stderr)
+    _print_errors(report.errors, None if args.all_errors else 20)
     total = report.parsed + report.cached
     if total == 0 or (report.failed and len(report.failed) == total):
         print("code_tograph: no translation unit could be parsed (check --root / --only)", file=sys.stderr)

@@ -2,8 +2,9 @@ import io
 import json
 from pathlib import Path
 
-from code_tograph.__main__ import main
-from code_tograph.cpp_extract import _bindings, load_compile_commands
+from code_tograph.__main__ import _print_errors, main
+from code_tograph.cpp_extract import ExtractOptions, _bindings, extract, load_compile_commands
+from code_tograph.glsl_extract import GlslOptions, extract_glsl
 from code_tograph.init_cmd import main as init
 from code_tograph.query import main as query
 
@@ -119,7 +120,7 @@ def test_from_the_function_using_a_shader_class_to_the_shader_code(tmp_path: Pat
     monkeypatch.chdir(tmp_path / "Game")
     assert main(["-j", "1"]) == 0
     err = capsys.readouterr().err
-    assert '1 #include of "/Engine/..." not followed' in err
+    assert "/Engine/" not in err
     assert 'Fx.cpp:9: "/Plugin/Fx/Private/Gone.usf" matches no shader file' in err
 
     def ask(*args: str) -> str:
@@ -140,3 +141,97 @@ def test_from_the_function_using_a_shader_class_to_the_shader_code(tmp_path: Pat
     note = next((tmp_path / "vault").rglob("Blur.usf.MainCS.md")).read_text(encoding="utf-8")
     assert "entry point (comp)" in note and "(through FBlurCS)" in note
     assert "loads [[Blur.usf.MainCS]]" in next((tmp_path / "vault").rglob("FBlurCS.md")).read_text(encoding="utf-8")
+
+
+def test_functions_made_by_a_library_macro_are_not_the_projects(tmp_path: Path):
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "game").mkdir()
+    (tmp_path / "lib/lib.h").write_text("""\
+#define BEGIN_PARAMS(N) struct N { N() {} static int Meta() { return 1; }
+#define PARAM(T, X) T X; static void Next##X(int) {}
+#define END_PARAMS() };
+#define TEST(A, B) struct A##B { void TestBody(); }; void A##B::TestBody()
+#define DECLARE_CLASS(C) static int StaticClass();
+""", encoding="utf-8")
+    (tmp_path / "game/a.cpp").write_text("""\
+#include "lib.h"
+#define GETTER(T, X) T Get##X() const { return X; }
+struct F {
+    F(int a) : A(a) {}
+    BEGIN_PARAMS(FParameters)
+        PARAM(int, Foo)
+    END_PARAMS()
+    DECLARE_CLASS(F)
+    int A;
+    GETTER(int, A)
+    int Real() { return FParameters::Meta() + GetA() + StaticClass(); }
+};
+TEST(X, Y) { F f(1); f.Real(); }
+""", encoding="utf-8")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(tmp_path), "file": "game/a.cpp", "arguments": ["c++", "-Ilib", "-c", "game/a.cpp"]}]), encoding="utf-8")
+    for mode in ("vulkan", "all"):
+        g, report = extract(tmp_path, ExtractOptions(root=tmp_path / "game", externals=mode), jobs=1)
+        assert report.errors == {}
+        # its own macro and a test's body are the project's; what lib.h makes is not
+        assert {n.attrs["qualified"] for n in g.nodes.values() if n.kind == "function"} == {
+            "F::F", "F::Real", "F::GetA", "XY::TestBody"}
+        calls = {(g.nodes[e.src].name, g.nodes[e.dst].name) for e in g.edges.values() if e.relation == "calls"}
+        ours = {("TestBody", "F"), ("TestBody", "Real"), ("Real", "GetA")}
+        assert calls == (ours | {("Real", "Meta"), ("Real", "StaticClass")} if mode == "all" else ours)
+
+
+def test_an_error_in_a_header_is_printed_once(tmp_path: Path, capsys):
+    (tmp_path / "h.h").write_text("int f() { return nope; }\n", encoding="utf-8")
+    for n in "abc":
+        (tmp_path / f"{n}.cpp").write_text('#include "h.h"\n' + ("int x = missing;\n" if n == "a" else ""), encoding="utf-8")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(tmp_path), "file": f"{n}.cpp", "arguments": ["c++", "-c", f"{n}.cpp"]} for n in "abc"]), encoding="utf-8")
+    assert main(["--build-dir", str(tmp_path), "--root", str(tmp_path), "--vault", str(tmp_path / "v"), "-j", "1"]) == 6
+    err = capsys.readouterr().err
+    assert "2 different errors in 3 files" in err
+    many = {"a.cpp": [f"e{i}" for i in range(25)]}
+    _print_errors(many)
+    assert "5 more; --all-errors" in capsys.readouterr().err
+    _print_errors(many, None)
+    assert "    e24  [a.cpp]" in capsys.readouterr().err
+    assert err.count("'nope'") == 1 and "[3 files]" in err and "'missing'  [a.cpp]" in err
+
+
+def test_engine_shaders_are_followed_when_their_folder_is_given(tmp_path: Path, capsys):
+    _project(tmp_path)
+    engine = tmp_path / "UE/Engine/Shaders"
+    (engine / "Public").mkdir(parents=True)
+    (engine / "Public/Platform.ush").write_text("float Pow2(float x) { return x * x; }\n", encoding="utf-8")
+    blur = tmp_path / "Game/Plugins/Fx/Shaders/Private/Blur.usf"
+    blur.write_text(blur.read_text(encoding="utf-8").replace("Weight(1);", "Weight(1); Pow2(2);"), encoding="utf-8")
+    opts = GlslOptions(root=tmp_path / "Game", dirs=[tmp_path / "Game/Plugins"])
+    g, report = extract_glsl(opts)
+    assert report.unmapped == {} and report.unresolved_includes == []  # not the project's, not worth a line
+    opts = GlslOptions(root=tmp_path / "Game", dirs=[tmp_path / "Game/Plugins", engine])
+    g, _ = extract_glsl(opts)
+    assert "Pow2" in {g.nodes[e.dst].name for e in g.edges.values() if e.relation == "calls"}
+
+
+def test_sources_in_another_encoding(tmp_path: Path):
+    """Comments in Big5 (or Windows-1252) inside a class used in a body."""
+    big5 = "註解".encode("big5")
+    (tmp_path / "a.cpp").write_bytes(
+        b"struct A { /* " + big5 + b" */ int x; };\n#define MAKE(X) void X() {}\nMAKE(g)\n"
+        b"template<class T> void t(T v) { v./* " + big5 + b" */draw(); }\nvoid f() { A a; g(); }\n")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(tmp_path), "file": "a.cpp", "arguments": ["c++", "-c", "a.cpp"]}]), encoding="utf-8")
+    g, report = extract(tmp_path, ExtractOptions(root=tmp_path), jobs=1)
+    assert {n.name for n in g.nodes.values()} >= {"f", "g", "t"} and report.unresolved == [["draw", "a.cpp:4"]]
+
+
+def test_a_file_with_many_errors_is_read_to_its_end(tmp_path: Path):
+    (tmp_path / "a.cpp").write_text(
+        "".join(f"int a{i} = missing{i};\n" for i in range(40))
+        + "struct A { void go() {} };\ntemplate<class T> struct P { T* operator->(); };\n"
+          "void f() { P<A> p; p->go(); }\n", encoding="utf-8")
+    (tmp_path / "compile_commands.json").write_text(json.dumps([
+        {"directory": str(tmp_path), "file": "a.cpp", "arguments": ["cl.exe", "/c", "a.cpp"]}]), encoding="utf-8")
+    g, report = extract(tmp_path, ExtractOptions(root=tmp_path), jobs=1)
+    assert len(report.errors["a.cpp"]) == 40
+    assert ("f", "go") in {(g.nodes[e.src].name, g.nodes[e.dst].name) for e in g.edges.values() if e.relation == "calls"}

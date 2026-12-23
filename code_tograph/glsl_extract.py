@@ -53,8 +53,11 @@ def stage_of(name: str) -> str | None:
     return STAGES.get(p.suffix)
 
 
-_HLSL_RE = re.compile(rb"\bSV_[A-Z]\w+|\bcbuffer\b|:\s*register\s*\(|\[\s*(?:numthreads|shader)\s*\(|\bfloat[234]\b")
-_GLSL_RE = re.compile(rb"^[ \t]*#[ \t]*version\b|\bgl_\w+|\b[biud]?vec[234]\b|\blayout\s*\(", re.M)
+# written in one of the languages only; then what is merely usual in one
+_VERSION_RE = re.compile(rb"^[ \t]*#[ \t]*version\b", re.M)
+_HLSL_ONLY_RE = re.compile(rb"\bSV_[A-Z]\w+|\bcbuffer\b|:\s*register\s*\(|\[\s*(?:numthreads|shader)\s*\(")
+_HLSL_RE = re.compile(rb"\bfloat[234]\b")
+_GLSL_RE = re.compile(rb"\bgl_\w+|\b[biud]?vec[234]\b|\blayout\s*\(")
 
 
 def lang_of(name: str, raw: bytes, includer: str | None = None) -> str:
@@ -64,7 +67,9 @@ def lang_of(name: str, raw: bytes, includer: str | None = None) -> str:
         return "hlsl"
     if ext in SHARED_EXTS:
         return includer or "glsl"
-    return "hlsl" if ext != ".glsl" and _HLSL_RE.search(raw) and not _GLSL_RE.search(raw) else "glsl"
+    if ext == ".glsl" or _VERSION_RE.search(raw):
+        return "glsl"
+    return "hlsl" if _HLSL_ONLY_RE.search(raw) or _HLSL_RE.search(raw) and not _GLSL_RE.search(raw) else "glsl"
 
 
 # type constructors: vecN / matN / matNxM with optional b, i, u, d prefix, floatN / floatNxM, scalar types
@@ -311,7 +316,10 @@ def _function(src: bytes, n) -> _Func | None:
 
 
 def _rel(root: Path, p: Path) -> str:
-    return os.path.relpath(p, root).replace("\\", "/")
+    try:
+        return os.path.relpath(p, root).replace("\\", "/")
+    except ValueError:  # another drive: an engine on C:, the project on D:
+        return p.as_posix()
 
 
 def _shader_files(dirs: list[Path]) -> list[Path]:
@@ -347,11 +355,15 @@ def _find_virtual(target: str, by_name: dict[str, list[str]]) -> str | None:
     folder: ``/Plugin/Fx/Private/X.usf`` is ``Plugins/Fx/Shaders/Private/X.usf``,
     ``Packages/com.x/Y.hlsl`` is ``Library/PackageCache/com.x@1.2/Y.hlsl``."""
     head = _virtual_head(target)
-    if head is None or head == "/Engine":
-        return None  # the engine's own files, not the project's
+    if head is None:
+        return None
     owner = head.rsplit("/", 1)[-1].lower()
     rest = _parts(target)[len(_parts(head)):]
+    if head == "/Engine":  # only when the engine's folder is among the shader folders
+        rest = ["engine", "shaders", *rest]
     hits = [r for r in by_name.get(rest[-1], []) if _parts(r)[-len(rest):] == rest]
+    if head == "/Engine":
+        return hits[0] if len(hits) == 1 else None
     named = [r for r in hits if any(x == owner or x.startswith(owner + "@") for x in _parts(r)[:-len(rest)])]
     hits = named or ([] if head.startswith(("/Plugin/", "Packages/")) else hits)
     return hits[0] if len(hits) == 1 else None
@@ -402,6 +414,8 @@ def extract_glsl(opts: GlslOptions) -> tuple[Graph, GlslReport]:
             if hit is None:
                 if any(c.is_file() for c in cands):
                     pass  # outside the shader folders: left out on purpose
+                elif head == "/Engine":
+                    pass  # Unreal's own shaders, as little part of the project as its C++
                 elif head and head not in opts.paths:
                     report.unmapped[head] = report.unmapped.get(head, 0) + 1
                 else:

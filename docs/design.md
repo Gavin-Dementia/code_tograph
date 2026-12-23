@@ -79,7 +79,11 @@ its inputs for freshness (see below).
 - The PyPI libclang wheel is clang 18; MSVC STL headers from VS 2026 refuse
   clangs older than 22 (`STL1000`) and use `__builtin_verbose_trap`. For
   `cl` commands the tool adds `-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`
-  and a macro for `__builtin_verbose_trap` (`MSVC_COMPAT_ARGS`).
+  and a macro for `__builtin_verbose_trap` (`MSVC_COMPAT_ARGS`), and macros
+  for the type traits clang 18 lacks (`__is_layout_compatible`, ...). Those
+  answer approximately, which is enough: only the call graph is read.
+- A function whose whole text is one macro use (`GENERATED_BODY()`) belongs to
+  the project only if the macro is defined in the project.
 
 - The wheel also lacks the compiler's own headers (`stddef.h`, ...). For
   commands that are not cl-style and do not choose their own, a small probe
@@ -98,7 +102,8 @@ its inputs for freshness (see below).
 
 - tree-sitter-glsl and tree-sitter-hlsl. The extension tells the language;
   a stage file (`x.vert`) is HLSL when its text is (`SV_...`, `cbuffer`,
-  `float4`, and no `#version`, `vec4`, `gl_...`), a `.h` / `.inc` what the
+  `register(`; or `float4` and no `vec4`, `gl_...`) and it has no `#version`,
+  a `.h` / `.inc` what the
   file including it is. Functions in a stage file are named `<file>::<fn>`
   (every stage has a `main`); functions in shared include files keep their
   name.

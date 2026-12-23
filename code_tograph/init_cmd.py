@@ -132,7 +132,7 @@ UNREAL = """\
 Unreal project, but no .vscode/compileCommands_*.json, which lists how each file is compiled.
 Build the project once, then let Unreal write it, in one of these ways:
   a) in the editor:  Tools > Refresh Visual Studio Code Project
-  b) command line:   <engine folder>\\Engine\\Build\\BatchFiles\\GenerateProjectFiles.bat -vscode -game -project="{project}"
+  b) command line:   <engine folder>\\Engine\\Build\\BatchFiles\\Build.bat -projectfiles "-project={project}" -game -rocket -progress -VSCode
 VS Code itself is not needed. Then run `code-tograph init` again."""
 
 

@@ -7,6 +7,7 @@ dict (libclang objects are not picklable); the results are merged with
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -34,6 +35,11 @@ DEFAULT_EXCLUDE = ("third_party", "external", "extern", "vendor", "_deps", "out"
 MSVC_COMPAT_ARGS = (
     "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
     "-D__builtin_verbose_trap(category,message)=__builtin_trap()",
+    # C++20 / C++23 type traits of the STL in MSVC 14.5x, which expects clang 20 or newer
+    "-D__is_layout_compatible=__is_same",
+    "-D__is_pointer_interconvertible_base_of=__is_base_of",
+    "-D__builtin_is_implicit_lifetime=__is_trivially_copyable",
+    "-D__reference_converts_from_temporary(to,from)=false",
 )
 # The same for Apple's SDK, whose libc++ uses builtins newer than clang 18.
 # The stand-ins are close enough to parse them, not to compile with.
@@ -361,6 +367,23 @@ def _ci():
     return ci
 
 
+_DEFINE_RE = re.compile(rb"^[ \t]*#[ \t]*define[ \t]+(\w+)", re.M)
+_MACRO_USE_RE = re.compile(rb"([A-Za-z_]\w*)\s*(?:\(.*\))?", re.S)
+
+
+@functools.lru_cache(maxsize=None)
+def _file_bytes(path: str) -> bytes:
+    try:
+        return Path(path).read_bytes()
+    except OSError:
+        return b""
+
+
+@functools.lru_cache(maxsize=None)
+def _macros_of(path: str) -> frozenset[bytes]:
+    return frozenset(_DEFINE_RE.findall(_file_bytes(path)))
+
+
 _PFN_RE = re.compile(r"(?:^|[^A-Za-z0-9_])PFN_(vk[A-Za-z0-9_]+)")
 _STRING_RE = re.compile(r'^(?:u8|u|U|L)?R?"(?:([^(]*)\()?(.*?)(?:\)\1)?"$', re.S)
 
@@ -407,6 +430,8 @@ class _Walker:
         self.g = graph
         self.root = os.path.normcase(str(opts.root))
         self._file_cache: dict[str, tuple[str | None, bool]] = {}
+        self._project_macros: set[bytes] | None = None
+        self._tu = None
         self._lambda_ids: dict[str, int] = {}
         self._shader_classes: dict[str, str | None] = {}  # type seen in a body -> its USR if a shader class
         self.unresolved: set[tuple[str, str]] = set()  # (name, "file:line") of calls without a target
@@ -435,6 +460,34 @@ class _Walker:
             res = (rel, not self.opts.excluded(rel))
         self._file_cache[name] = res
         return res
+
+    def source(self, c) -> bytes:
+        """The text of ``c``, as bytes: files need not be UTF-8."""
+        e = c.extent
+        if e.start.file is None:
+            return b""
+        path = os.path.normpath(os.path.join(self.directory, e.start.file.name))
+        return _file_bytes(path)[e.start.offset:e.end.offset]
+
+    def foreign_macro(self, c) -> bool:
+        """A function a library's macro made (Unreal's SHADER_PARAMETER,
+        Q_OBJECT): it has a project file's location, but no code there. One
+        whose body stands in the project (``TEST(A, B) { ... }``) is not."""
+        f = c.location.file
+        if f is None or self.project_file(c) is None:
+            return False
+        text = self.source(c)
+        if text.endswith(b"}") or b"{" in text.split(b"(")[0]:
+            return False
+        m = _MACRO_USE_RE.fullmatch(text)
+        if m is None or m.group(1).decode() in (c.spelling, c.semantic_parent.spelling if c.semantic_parent else ""):
+            return False  # "int f()", or a constructor's "Foo(int)"
+        if self._project_macros is None:
+            self._project_macros = set()
+            for name in [f.name, *(i.include.name for i in self._tu.get_includes())] if self._tu else [f.name]:
+                if self._classify(name)[1]:
+                    self._project_macros |= _macros_of(os.path.normpath(os.path.join(self.directory, name)))
+        return m.group(1) not in self._project_macros
 
     def project_file(self, cursor) -> str | None:
         f = cursor.location.file
@@ -498,6 +551,7 @@ class _Walker:
 
     # ---- walk -----------------------------------------------------------
     def walk_tu(self, tu) -> None:
+        self._tu = tu
         for c in tu.cursor.get_children():
             self.visit_decl(c)
 
@@ -549,8 +603,8 @@ class _Walker:
                     base = b.type.get_declaration()
                     if base.spelling == "FShader" or self.shader_class(base):
                         self._shader_classes[usr] = usr
-            if self._shader_classes[usr] is None and self.project_file(d) and any(
-                    t.spelling in ("DECLARE_GLOBAL_SHADER", "DECLARE_SHADER_TYPE") for t in d.get_tokens()):
+            if self._shader_classes[usr] is None and self.project_file(d) \
+                    and re.search(rb"\bDECLARE_(?:GLOBAL_SHADER|SHADER_TYPE)\b", self.source(d)):
                 self._shader_classes[usr] = usr  # its base is in a header that was not found
         return self._shader_classes[usr]
 
@@ -563,7 +617,8 @@ class _Walker:
         if c.kind in self.SCOPE:
             for ch in c.get_children():
                 self.visit_decl(ch)
-        elif c.kind in self.FUNC and c.is_definition() and self.opts.in_only(rel):
+        elif c.kind in self.FUNC and c.is_definition() and self.opts.in_only(rel) \
+                and not self.foreign_macro(c):
             self.function(c, rel)
 
     def function(self, c, rel: str) -> None:
@@ -712,6 +767,8 @@ class _Walker:
             return
         decl = r.get_definition() or r
         rel = self.project_file(decl)
+        if rel is not None and target not in self.g.nodes and self.foreign_macro(decl):
+            rel = None
         if rel is not None:
             if target not in self.g.nodes:
                 node = self.g.add_node(self._function_node(decl, rel, False))
@@ -736,7 +793,7 @@ class _Walker:
         """A call the compiler gives no target for: inside a template, what
         ``t.draw()`` calls depends on the type ``t`` gets."""
         callee = next(iter(c.get_children()), None)
-        text = " ".join(t.spelling for t in callee.get_tokens()) if callee is not None else ""
+        text = " ".join(t.spelling for t in callee.get_tokens() if t.kind.name != "COMMENT") if callee is not None else ""
         m = re.search(r"([A-Za-z_]\w*)(?: <.*>)?$", text)
         rel = self.project_file(c)
         if m and rel:
@@ -779,7 +836,8 @@ def parse_tu(job: CompileJob, opts: ExtractOptions) -> dict:
     cwd = os.getcwd()
     os.chdir(job.directory)  # relative -I paths in the command are relative to it
     try:
-        tu = index.parse(job.file, args=job.args + list(opts.extra_args))
+        # clang gives up at 20 errors, and then leaves templates uninstantiated
+        tu = index.parse(job.file, args=[*job.args, "-ferror-limit=0", *opts.extra_args])
     except ci.TranslationUnitLoadError as e:
         return {"file": job.file, "graph": None, "errors": [str(e)], "deps": {}, "failed": True}
     finally:

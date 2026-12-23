@@ -64,6 +64,8 @@ def test_a_vert_file_is_hlsl_when_its_text_says_so():
     assert lang_of("a.vert", b"float4 main(float3 p : POSITION) : SV_POSITION { return 0; }") == "hlsl"
     assert lang_of("a.vert", b"#version 450\nvoid main() { gl_Position = vec4(0); }") == "glsl"
     assert lang_of("a.vert", b"void main() {}") == "glsl"
+    # a leftover of the GLSL it was ported from does not make it GLSL
+    assert lang_of("a.frag", b"// layout (binding = 5) ...\nSamplerState s : register(s5);") == "hlsl"
     assert lang_of("a.glsl", b"float4 x;") == "glsl"
     assert lang_of("shared.h", b"", "hlsl") == "hlsl"
 
@@ -76,7 +78,7 @@ def test_virtual_include_paths(tmp_path: Path):
     dirs = [tmp_path / "Plugins"]
     # a plugin's folder has its name; the engine's are not the project's
     g, report = extract_glsl(GlslOptions(root=tmp_path, dirs=dirs))
-    assert report.unmapped == {"/Engine": 1} and report.unresolved_includes == []
+    assert report.unmapped == {} and report.unresolved_includes == []
     assert [g.nodes[e.dst].name for e in g.edges.values() if e.relation == "calls"] == ["FxNoise"]
 
 

@@ -159,6 +159,7 @@ Useful build options:
 | `-j N`, `--normal-priority` | parse with N processes / at normal priority |
 | `--no-cache` | re-parse every translation unit |
 | `--extra-arg <arg>` | an extra compiler argument for libclang (repeatable), e.g. `-DSOME_DEFINE` |
+| `--all-errors` | print every C++ parse error, not the first 20 |
 | `--warn-only` | always exit 0 (for build hooks) |
 
 A build exits 0 when the graph was written, 2 for bad settings or no
@@ -178,7 +179,7 @@ generates exist. Then let Unreal list its compile commands: in the editor
 **Tools > Refresh Visual Studio Code Project**, or from a command prompt
 
 ```
-"<engine folder>\Engine\Build\BatchFiles\GenerateProjectFiles.bat" -vscode -game -project="<project folder>\<Project>.uproject"
+"<engine folder>\Engine\Build\BatchFiles\Build.bat" -projectfiles "-project=<project folder>\<Project>.uproject" -game -rocket -progress -VSCode
 ```
 
 VS Code itself is not needed. In the project folder, `code-tograph init --write`
@@ -195,8 +196,8 @@ What is linked:
   `FBlurCS::FParameters`): `callers MainCS` shows them "through FBlurCS", and
   `path` goes from C++ into the shader code.
 - `/Plugin/<Name>/...` includes, by the plugin's folder. `/Engine/...` is left
-  out; to read engine shaders, add their folder to `shaders` and
-  `shader_paths = { "/Engine" = "<engine folder>/Engine/Shaders" }`.
+  out like the engine's C++; to read engine shaders too, add
+  `<engine folder>/Engine/Shaders` to `shaders`.
 
 Not linked: materials and the shader code Unreal generates from them, and
 Blueprint calls. Folders named `Intermediate` are skipped.
