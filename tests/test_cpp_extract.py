@@ -1,5 +1,9 @@
+import os
+import sys
 from collections import Counter
 from pathlib import Path
+
+import pytest
 
 from code_tograph.cpp_extract import ExtractOptions, clean_args, extract, load_compile_commands
 from code_tograph.model import Graph
@@ -238,6 +242,19 @@ def _report_priority(_):
     return ce.current_priority_is_low()
 
 
+def _nice(_):
+    return os.nice(0)
+
+
+@pytest.mark.skipif(not hasattr(os, "nice"), reason="Unix only")
+def test_workers_are_nicer_than_the_parent():
+    from concurrent.futures import ProcessPoolExecutor
+    import code_tograph.cpp_extract as ce
+    with ProcessPoolExecutor(max_workers=1, initializer=ce.lower_priority) as ex:
+        assert list(ex.map(_nice, [0])) == [min(os.nice(0) + 10, 19)]
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="GitHub's macOS runners start above normal priority")
 def test_workers_run_at_low_priority():
     from concurrent.futures import ProcessPoolExecutor
     import code_tograph.cpp_extract as ce

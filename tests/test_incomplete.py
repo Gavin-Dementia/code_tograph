@@ -69,6 +69,15 @@ def test_standard_headers_parse_and_no_call_is_lost(tmp_path: Path):
         ("Mesh::upload", "logLine"), ("build", "logLine"), ("build", "Mesh::upload"), ("build", "Mesh::count")}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs Visual Studio's or MinGW's headers in the environment")
+def test_common_standard_headers_parse(tmp_path: Path):
+    names = ("algorithm array atomic chrono cmath cstdint filesystem fstream functional iostream map memory mutex "
+             "optional span sstream string thread tuple unordered_map utility variant vector").split()
+    b = _project(tmp_path / "p", {f"src/{n}.cpp": f"#include <{n}>\n" for n in names})
+    _, report = extract(b, ExtractOptions(tmp_path / "p"))
+    assert {f: e[:3] for f, e in report.errors.items()} == {}
+
+
 def _jobs(*args: str) -> list[CompileJob]:
     return [CompileJob("/p/a.cpp", "/p", list(args))]
 
@@ -78,6 +87,7 @@ def test_msvc_commands_and_own_choices_are_left_alone(tmp_path: Path, monkeypatc
         raise AssertionError("must not look for headers")
 
     monkeypatch.setattr(cpp_extract, "builtin_header_args", fail)
+    monkeypatch.setattr(cpp_extract, "_add_macos_sdk", lambda jobs: None)
     opts = ExtractOptions(tmp_path)
     for args in (["--driver-mode=cl", "/std:c++20"], ["-resource-dir=/x"], ["-nostdinc"]):
         jobs = _jobs(*args)
@@ -86,6 +96,14 @@ def test_msvc_commands_and_own_choices_are_left_alone(tmp_path: Path, monkeypatc
     jobs = _jobs("-O2")
     assert _add_builtin_headers(jobs, ExtractOptions(tmp_path, extra_args=["-resource-dir=/x"])) == []
     assert jobs[0].args == ["-O2"]
+
+
+def test_macos_commands_get_the_sdk_unless_they_name_one(monkeypatch):
+    monkeypatch.setattr(cpp_extract, "_ask", lambda name, flag: "/sdk" if name == "xcrun" else None)
+    jobs = _jobs("-O2") + _jobs("-isysroot", "/mine")
+    monkeypatch.setattr(cpp_extract, "_lacks", lambda builtin: False)
+    cpp_extract._add_macos_sdk(jobs)
+    assert [j.args for j in jobs] == [["-O2", "-isysroot", "/sdk"], ["-isysroot", "/mine"]]
 
 
 def test_clang_headers_come_before_gcc_ones(monkeypatch):
@@ -102,6 +120,7 @@ def test_clang_headers_come_before_gcc_ones(monkeypatch):
 def test_missing_compiler_headers_are_explained(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(cpp_extract, "builtin_header_args", lambda: None)
     monkeypatch.setattr(cpp_extract, "_finds_builtin_headers", lambda args: False)
+    monkeypatch.setattr(cpp_extract, "_add_macos_sdk", lambda jobs: None)
     jobs = _jobs("-O2")
     warnings = _add_builtin_headers(jobs, ExtractOptions(tmp_path))
     assert len(warnings) == 1 and "install clang" in warnings[0]

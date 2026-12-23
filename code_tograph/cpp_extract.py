@@ -14,6 +14,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,14 @@ DEFAULT_EXCLUDE = ("third_party", "external", "extern", "vendor", "_deps", "out"
 MSVC_COMPAT_ARGS = (
     "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
     "-D__builtin_verbose_trap(category,message)=__builtin_trap()",
+)
+# The same for Apple's SDK, whose libc++ uses builtins newer than clang 18.
+# The stand-ins are close enough to parse them, not to compile with.
+MACOS_COMPAT_ARGS = (
+    "-D__is_nothrow_convertible=__is_convertible",
+    "-D__builtin_ctzg(x,...)=((x)?__builtin_ctzll(x):(int)(sizeof(x)*8))",
+    "-D__builtin_popcountg(x)=__builtin_popcountll(x)",
+    "-D__builtin_clzg(x,...)=((x)?__builtin_clzll(x)-(int)(64-sizeof(x)*8):(int)(sizeof(x)*8))",
 )
 EXTERNALS_MODES = ("none", "vulkan", "all")
 
@@ -226,14 +235,22 @@ NO_BUILTIN_HEADERS = (
 )
 
 
-def _finds_builtin_headers(args: list[str]) -> bool:
+def _parses(text: str, args: list[str]) -> bool:
     ci = _ci()
     try:
         tu = ci.Index.create().parse("code_tograph_probe.cpp", args=["-xc++", *args],
-                                     unsaved_files=[("code_tograph_probe.cpp", _BUILTIN_HEADERS)])
+                                     unsaved_files=[("code_tograph_probe.cpp", text)])
     except ci.TranslationUnitLoadError:
         return False
     return not any(d.severity >= ci.Diagnostic.Error for d in tu.diagnostics)
+
+
+def _finds_builtin_headers(args: list[str]) -> bool:
+    return _parses(_BUILTIN_HEADERS, args)
+
+
+def _lacks(builtin: str) -> bool:
+    return not _parses(f"static_assert(__has_builtin({builtin}));\n", ["-std=c++17"])
 
 
 def _ask(compiler: str, flag: str) -> str | None:
@@ -266,6 +283,20 @@ def builtin_header_args() -> list[str] | None:
     return None
 
 
+def _add_macos_sdk(jobs: list[CompileJob]) -> None:
+    """Apple's clang finds the SDK (with <string>, <vector>, ...) by itself, so
+    commands need not name it (CMake 4 does not); libclang has to be told."""
+    need = [j for j in jobs if "--driver-mode=cl" not in j.args
+            and not any(a.startswith(("-isysroot", "--sysroot", "-nostdinc")) for a in j.args)]
+    sdk = _ask("xcrun", "--show-sdk-path") if need else None
+    for j in need if sdk else []:
+        j.args = [*j.args, "-isysroot", sdk]
+    if _lacks("__builtin_ctzg"):
+        for j in jobs:
+            if "--driver-mode=cl" not in j.args:
+                j.args = [*j.args, *MACOS_COMPAT_ARGS]
+
+
 def _add_builtin_headers(jobs: list[CompileJob], opts: ExtractOptions) -> list[str]:
     """Complete the gcc / clang style commands. cl-style ones are left alone
     (MSVC has these headers), and so are commands choosing their own.
@@ -273,6 +304,8 @@ def _add_builtin_headers(jobs: list[CompileJob], opts: ExtractOptions) -> list[s
     def own(args: list[str]) -> bool:
         return any(a.startswith(("-resource-dir", "-nobuiltininc", "-nostdinc")) for a in args)
 
+    if sys.platform == "darwin" and not any(a.startswith(("-isysroot", "--sysroot")) for a in opts.extra_args):
+        _add_macos_sdk(jobs)
     need = [j for j in jobs if "--driver-mode=cl" not in j.args and not own(j.args)]
     if not need or own(opts.extra_args):
         return []

@@ -77,7 +77,8 @@ from the second build on, when the way bodies are hashed changed.
 2. On Linux and macOS, have clang (or gcc) installed: libclang from PyPI comes
    without the compiler's own headers (`stddef.h`, ...), so code_tograph
    takes them from there and warns if it finds none. clang is better: gcc's
-   SIMD headers (`immintrin.h`) do not parse. MSVC builds need nothing.
+   SIMD headers (`immintrin.h`) do not parse. On macOS the Xcode command line
+   tools (`xcode-select --install`) are enough. MSVC builds need nothing.
 3. Optional: a `.code_tograph.toml` at the project root, so commands need no
    arguments (see below).
 

@@ -77,7 +77,9 @@ its inputs for freshness (see below).
   commands that are not cl-style and do not choose their own, a small probe
   checks whether libclang finds them; if not, `builtin_header_args` takes
   clang's (`-resource-dir`, version 18 first) or else gcc's (`-idirafter`,
-  after libc++'s wrappers) and adds them to the commands.
+  after libc++'s wrappers) and adds them to the commands. On macOS commands
+  without `-isysroot` also get the SDK `xcrun` names. Apple's libc++ uses a few builtins
+  newer than clang 18; macros stand in for them (`MACOS_COMPAT_ARGS`).
 - What the graph misses is kept in it: `meta.parse` (number of TUs, first error
   of each one with errors) and `meta.unresolved_calls` (`[name, "file:line"]` of
   calls without a target, e.g. type-dependent ones in templates).
