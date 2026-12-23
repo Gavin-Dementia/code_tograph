@@ -794,7 +794,8 @@ class _Walker:
         first_col = self._lambda_ids.setdefault(base, col)
         lid = base if first_col == col else f"{base}:{col}"
         if label is None or label.endswith("()"):
-            label = f"{label[:-2]}(lambda@{line})" if label else f"lambda@{line}"
+            # "()": copied into a variable, before C++17
+            label = f"{label[:-2]}(lambda@{line})" if label and label != "()" else f"lambda@{line}"
         rel = self.project_file(c)
         start = c.extent.start
         self._lambda_at[(start.file.name if start.file else "", start.line, start.column)] = lid
