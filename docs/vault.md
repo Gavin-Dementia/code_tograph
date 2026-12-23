@@ -58,7 +58,7 @@ boxes are clickable)
   (`Renderer.init.addPass(ShadowPass)`), so a render-graph setup function
   reads as a list of passes instead of one blob.
 - **Shader notes** list their `#include`s, their functions, and the C++ code
-  that loads their `.spv`.
+  that loads them, by `.spv` or source file name.
 - **Class notes** list the methods; **module notes** are described in
   [modules](modules.md).
 - A changed function gets a `#changed` tag and a callout saying what changed

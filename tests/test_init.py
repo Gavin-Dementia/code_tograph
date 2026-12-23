@@ -48,3 +48,15 @@ def test_ready_build_suggests_and_writes_settings(tmp_path: Path):
     assert 'build_dir = "out/build/x64-Debug"' in text and f'vault     = "../{tmp_path.name}-vault"' in text
     rc, out = _run(tmp_path, "--write")
     assert "already exists" in out  # never overwritten
+
+
+def test_a_shader_folder_per_demo_becomes_their_common_folders(tmp_path: Path):
+    _cache(tmp_path / "build", "Ninja", "ON", db=True)
+    for i in range(6):
+        d = tmp_path / "src" / f"demo{i}"
+        d.mkdir(parents=True)
+        (d / "box.vs").write_text("void main(){}", encoding="utf-8")
+    (tmp_path / "extra").mkdir()
+    (tmp_path / "extra" / "a.frag").write_text("void main(){}", encoding="utf-8")
+    rc, out = _run(tmp_path)
+    assert rc == 0 and 'glsl      = ["extra", "src"]' in out

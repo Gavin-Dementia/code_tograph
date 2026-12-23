@@ -13,9 +13,9 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .glsl_extract import STAGES
+from .glsl_extract import LITERAL_EXTS
 
-SHADER_EXTS = set(STAGES) | {".glsl"}
+SHADER_EXTS = set(LITERAL_EXTS) - {".spv"}
 
 
 def _key(root: Path, p: Path) -> str:

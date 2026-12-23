@@ -175,7 +175,7 @@ def cmd_callers(g: Graph, args, out) -> int:
         print(f"  ? maybe also at {', '.join(maybe[:5])}{more}  [same name, target not resolved]", file=out)
     if not edges and not runs and not loads and not incl:
         if shader is not None:
-            print(f"  (no C++ .spv literal loading {names(shader.id)} and no shader including it was found; "
+            print(f"  (no C++ string naming {names(shader.id)} and no shader including it was found; "
                   "a path built at run time is not seen)", file=out)
         else:
             print("  (no callers found)" if maybe or incomplete(g) else "  (no callers in the project)", file=out)

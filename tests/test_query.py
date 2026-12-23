@@ -184,7 +184,7 @@ def test_callers_of_a_shader_lists_its_cpp_loaders(capsys, glsl_vault: Path):
     rc, out = _q(capsys, glsl_vault, "callers", "lighting.glsl")
     assert rc == 0 and "<- included by" in out and "mesh.frag" in out
     rc, out = _q(capsys, glsl_vault, "callers", "cull.comp")
-    assert rc == 1 and "no C++ .spv literal loading" in out
+    assert rc == 1 and "no C++ string naming" in out
 
 
 def test_find_lists_shaders_and_says_when_nothing_matches(capsys, glsl_vault: Path):

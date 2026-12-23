@@ -266,8 +266,10 @@ def run(args: argparse.Namespace) -> int:
             print(f"code_tograph: {f}: functions not extracted: {', '.join(names)}", file=sys.stderr)
         for inc in sreport.unresolved_includes:
             print(f"code_tograph: unresolved {inc}", file=sys.stderr)
-        for literal, where in link_shader_loads(graph):
-            print(f"code_tograph: {where}: \"{literal}\" matches no shader file", file=sys.stderr)
+        for literal, where, could_be in link_shader_loads(graph):
+            what = f"could be any of {', '.join(could_be[:4])}{', ...' if len(could_be) > 4 else ''}" if could_be \
+                else "matches no shader file"
+            print(f"code_tograph: {where}: \"{literal}\" {what}", file=sys.stderr)
     else:
         n = len(link_shader_loads(graph))  # drops the unresolvable spv: placeholders
         if n:

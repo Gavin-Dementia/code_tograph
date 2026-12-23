@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from code_tograph.cpp_extract import ExtractOptions, extract
@@ -87,5 +88,68 @@ def test_cpp_loads_shader(cpp_project: Path):
         # a default argument from the header: the site keeps its own file
         ("vertexShader", "shader:shaders/quad.vert", ["src/renderer.h:24"], "shaders/compiled/quad.vert.spv"),
     ]
-    assert unmapped == [("shaders/compiled/missing.vert.spv", "src/renderer.cpp:33")]
+    assert unmapped == [("shaders/compiled/missing.vert.spv", "src/renderer.cpp:33", [])]
     assert not any(i.startswith("spv:") for i in cg.nodes)
+
+
+def _links(tmp_path: Path, shaders: dict[str, str], cpp: dict[str, str], dirs=("shaders",)):
+    """(C++ file, shader file) of every link, and what was left out."""
+    for rel, text in {**shaders, **cpp}.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text, encoding="utf-8")
+    b = tmp_path / "b"
+    b.mkdir()
+    (b / "compile_commands.json").write_text(json.dumps([
+        {"directory": b.as_posix(), "file": (tmp_path / f).as_posix(),
+         "arguments": ["c++", "-c", (tmp_path / f).as_posix()]} for f in cpp]), encoding="utf-8")
+    g, _ = extract(b, ExtractOptions(root=tmp_path), jobs=1)
+    sg, _ = extract_glsl(GlslOptions(root=tmp_path, dirs=[tmp_path / d for d in dirs]))
+    g.merge(sg)
+    left = link_shader_loads(g)
+    return {(e.attrs["spv"], g.nodes[e.dst].file) for e in g.edges.values() if e.relation == "loads_shader"}, left, g
+
+
+GLSL = "#version 450\nvoid main() {}\n"
+LOAD = 'void load(const char*);\nvoid {0}() {{ {1} }}\n'
+
+
+def _load(fn: str, *names: str) -> str:
+    return LOAD.format(fn, " ".join(f'load("{n}");' for n in names))
+
+
+def test_shaders_sharing_a_name_are_told_apart_by_folder(tmp_path: Path):
+    links, left, _ = _links(tmp_path, {"shaders/pbr/cube.vert": GLSL, "shaders/sky/cube.vert": GLSL}, {
+        "src/a.cpp": _load("a", "pbr/cube.vert.spv", "bin/sky/cube.vert.spv", "cube.vert.spv")})
+    assert links == {("pbr/cube.vert.spv", "shaders/pbr/cube.vert"), ("bin/sky/cube.vert.spv", "shaders/sky/cube.vert")}
+    # no folder to go by: named with what it could be, not guessed
+    assert left == [("cube.vert.spv", "src/a.cpp:2", ["shaders/pbr/cube.vert", "shaders/sky/cube.vert"])]
+
+
+def test_an_hlsl_copy_loses_against_the_glsl_shader(tmp_path: Path):
+    hlsl = "float4 main(float3 p : POSITION0) : SV_POSITION { return float4(p, 1); }\n"
+    links, left, _ = _links(tmp_path, {"shaders/glsl/tri/t.vert": GLSL, "shaders/hlsl/tri/t.vert": hlsl},
+                            {"src/a.cpp": _load("a", "tri/t.vert.spv")})
+    assert links == {("tri/t.vert.spv", "shaders/glsl/tri/t.vert")} and left == []
+
+
+def test_opengl_demos_load_the_source_file_next_to_them(tmp_path: Path):
+    # two programs: their mains are one node, each literal keeps its own file
+    links, left, g = _links(tmp_path, {"src/one/1.box.vs": GLSL, "src/two/1.box.vs": GLSL, "src/two/box.frag.glsl": GLSL}, {
+        "src/one/main.cpp": _load("main", "1.box.vs", "notes.fs"),
+        "src/two/main.cpp": _load("main", "1.box.vs", "box.frag.glsl")}, dirs=("src",))
+    assert links == {("1.box.vs", "src/one/1.box.vs"), ("1.box.vs", "src/two/1.box.vs"),
+                     ("box.frag.glsl", "src/two/box.frag.glsl")}
+    assert left == []  # "notes.fs" need not be a shader
+    stages = {n.file: n.attrs.get("stage") for n in g.nodes.values() if n.kind == "shader"}
+    assert stages == {"src/one/1.box.vs": "vert", "src/two/1.box.vs": "vert", "src/two/box.frag.glsl": "frag"}
+
+
+def test_headers_count_as_shader_code_only_when_a_shader_includes_them(tmp_path: Path):
+    (tmp_path / "s").mkdir()
+    (tmp_path / "s/a.vert").write_text('#version 450\n#include "shared.h"\nvoid main() { f(); }\n')
+    (tmp_path / "s/shared.h").write_text('#include "deep.inc"\nvoid f() { g(); }\n')
+    (tmp_path / "s/deep.inc").write_text("void g() {}\n")
+    (tmp_path / "s/engine.h").write_text("class Engine {};\n")
+    g, report = extract_glsl(GlslOptions(root=tmp_path, dirs=[tmp_path / "s"]))
+    assert {n.name for n in g.nodes.values() if n.kind == "shader"} == {"a.vert", "shared.h", "deep.inc"}
+    assert report.unresolved_includes == []

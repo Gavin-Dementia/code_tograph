@@ -92,7 +92,7 @@ changed. Parsing uses half the CPU cores at below-normal priority
 ```toml
 build_dir = "build"          # directory with compile_commands.json
 vault     = "../my-vault"    # where the Obsidian vault is written
-glsl      = ["shaders"]      # optional: GLSL source dirs (also the #include path)
+glsl      = ["shaders"]      # optional: GLSL source dirs, sub-folders included (also the #include path)
 # only      = ["src/render"] # optional: restrict to sub-trees
 # exclude   = ["third_party", "libs"] # folder names to skip, replacing the default list (below)
 # externals = "vulkan"       # none | vulkan | all: which outside calls become notes

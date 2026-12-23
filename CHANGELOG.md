@@ -2,6 +2,20 @@
 
 Earlier versions: see the commits between their tags.
 
+## Unreleased
+
+- **C++ -> shader links work in more projects.** Shaders sharing a file name are
+  told apart by the folder in the C++ string, then by the nearest folder; before,
+  they were not linked at all. In Sascha Willems' Vulkan examples 350 of 354
+  strings link now.
+- **Shaders loaded from source** (`"cube.vs"`, `"shaders/mesh.frag"`) are linked
+  too, and `.vs`, `.fs`, `.gs`, `.tcs`, `.tes`, `.vsh`, `.fsh` and `x.frag.glsl`
+  are read as GLSL. This is for OpenGL projects; set `glsl` to the folder
+  holding them.
+- `.h` and `.inc` files in a shader folder are read only when a shader includes
+  them.
+- The first build after updating parses every file again.
+
 ## 0.3.4 (2026-12-23)
 
 - **Says when the graph is incomplete.** Files that did not parse are kept in

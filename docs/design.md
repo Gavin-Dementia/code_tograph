@@ -24,7 +24,7 @@ with call-site lines.
 | `function` | libclang USR (C++), `glsl:<file>#<name>(<param types>)` | `qualified`, `signature`, `params`, `file`, `line`, `end_line`, `lang`, `class` / `shader` |
 | `lambda` | `<parent id>#lambda@<line>` | `parent`, `label`, `registered_by` (the call it is passed to), `registered_with` (enum tags in that call) |
 | `class` | USR | `methods` |
-| `shader` | `shader:<path>` | `stage` (from the extension), `includes` |
+| `shader` | `shader:<path>` | `stage` (from the extension), `includes`, `version` (it has a `#version` line) |
 | `formula` | `math:<slug>` | `latex`, `title`, `vars`, `var_code`, `defined_at` |
 | `external` | USR, or `glsl-builtin:<name>` | `origin` (`vulkan`, `glsl`, ...) |
 
@@ -34,7 +34,7 @@ with call-site lines.
 | `defines_lambda` | function -> lambda |
 | `member_of` | function -> class |
 | `includes` | shader -> shader |
-| `loads_shader` | function -> shader; `spv` literal |
+| `loads_shader` | function -> shader; `spv`: the string literal naming it, a `.spv` or a source file |
 | `implements` / `uses_formula` | function -> formula |
 | `dispatches` | function -> lambda, inferred from a `[[dispatch]]` rule; `via` (registrar), `when` (tag) |
 
@@ -60,8 +60,9 @@ its inputs for freshness (see below).
   skipped; a call through a closure links to the lambda node; a call through
   a field/variable typed `PFN_vkX` links to external `vkX`.
 - Lambdas passed to a call are labelled `<callee>(<first string literal>)`.
-- String literals ending in `.spv` become `loads_shader` placeholders,
-  resolved by the GLSL step.
+- String literals ending like a shader file (`LITERAL_EXTS`: `.spv`, `.glsl`,
+  the stage extensions) become `loads_shader` placeholders holding the
+  literal and the file it stands in, resolved by the GLSL step.
 - One process per translation unit, half the cores by default, below-normal
   priority. Results are cached per TU, keyed on the command, the mtimes of
   the TU and every header it includes, and a hash of the extractor's and the
@@ -98,9 +99,18 @@ its inputs for freshness (see below).
   (same length) before parsing; other parse errors are recovered by
   tree-sitter and reported with their lines on every run; a regex cross-check
   reports any function the parser missed.
-- `.spv` literals map to the shader file named like the literal without
-  `.spv` (`.../mesh.frag.spv` -> `mesh.frag`, the glslc / CMake convention).
-  Unmatched literals are reported.
+- The stage comes from the extension: `.vert`, `.frag`, ..., OpenGL's `.vs`,
+  `.fs`, `.gs`, `.tcs`, `.tes`, `.vsh`, `.fsh`, and `x.frag.glsl`. `.h` and
+  `.inc` files are read only when a shader includes them, since next to C++
+  code they are C++.
+- A literal maps to the shader file named like it, without `.spv`
+  (`.../mesh.frag.spv` -> `mesh.frag`, the glslc / CMake convention). When
+  several shaders have that name, these decide, in this order: the path ending
+  most like the literal (`pbr/cube.vert`), the folder nearest to the C++ file
+  the literal stands in, a `#version` line (an HLSL copy named `cube.vert` has
+  none). Still several: the build names them and links none. A `.spv` literal
+  without a match is reported too; a source file name is not, since `"x.fs"`
+  need not be a shader.
 
 ## Registry dispatch (`dispatch.py`)
 

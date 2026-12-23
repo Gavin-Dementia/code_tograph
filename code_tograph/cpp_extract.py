@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .fileio import write_atomic
+from .glsl_extract import LITERAL_EXTS
 from .model import Edge, Graph, Node
 
 # Directory names holding other people's code or build output. ``_deps`` is
@@ -476,9 +477,12 @@ class _Walker:
             return
         if k == K.STRING_LITERAL:
             text = _literal_text(c.spelling)
-            if text.lower().endswith(".spv"):
+            if text.lower().endswith(LITERAL_EXTS):
                 # resolved to a shader node by glsl_extract.link_shader_loads
-                self.g.add_edge(Edge(owner, "loads_shader", f"spv:{text}", [self.site(c, owner)]))
+                # The literal's own file goes along: several programs' ``main``
+                # become one node, whose file is not where this literal stands.
+                self.g.add_edge(Edge(owner, "loads_shader", f"spv:{self.project_file(c) or ''}|{text}",
+                                     [self.site(c, owner)]))
             return
         if k == K.CALL_EXPR:
             self.call(c, owner)
@@ -716,7 +720,7 @@ EXTRACTOR_VERSION = _extractor_version()
 
 def _opts_key(opts: ExtractOptions) -> str:
     return json.dumps([EXTRACTOR_VERSION, str(opts.root), list(opts.exclude), opts.externals, opts.only, opts.extra_args,
-                       opts._build_rel])
+                       opts._build_rel, LITERAL_EXTS])
 
 
 def _cache_path(cache_dir: Path, job: CompileJob, opts: ExtractOptions) -> Path:

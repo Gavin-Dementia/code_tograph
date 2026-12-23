@@ -15,6 +15,9 @@ What is decided at run time is not in the graph.
 | Calls in a template that depend on its type (`t.draw()`) have no target | `callers` lists the places using the same name as "maybe also at"; `status` counts them | — |
 | A file with parse errors may lack calls | every answer, the viewer and the vault index say the graph is incomplete; `status` lists the files | fix the errors, usually a missing header, and build again |
 | GLSL calls are resolved by name and argument count (no type inference), through `#include`s | overloads with the same argument count may be confused | — |
+| C++ -> shader links come from string literals naming the file | a name put together at run time (`name + ".frag.spv"`) is not linked; one that several shaders share equally is listed by the build and not linked | write the folder in the literal (`"pbr/cube.vert.spv"`) |
+| Functions with the same signature in several programs of one project (each demo's `main`) are one function | its note shows one of the files, with the calls of all | build one program at a time with `--only` |
+| A file compiled by several targets is read once | code under another target's `#ifdef` is missing | — |
 | Needs `compile_commands.json` | the Visual Studio and Xcode generators do not write it | configure a second build directory with Ninja (see [setup](setup.md#project-setup)) |
 | The PyPI `libclang` wheel is clang 18 | for MSVC command lines the tool adds two defines so recent MSVC STL headers accept it | `--extra-arg` for more; details in the [design notes](design.md) |
 | The wheel has no compiler headers of its own (`stddef.h`, ...) | outside MSVC they are taken from the clang or gcc on `PATH`; a warning says so when there is none | install clang, or `--extra-arg=-resource-dir=<dir>` |

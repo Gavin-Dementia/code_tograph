@@ -7,10 +7,11 @@ includes, using the argument count to pick between overloads. Built-ins
 (``texture``, ``normalize``, ``traceRayEXT``, ...) are dropped unless
 ``externals="all"``; type constructors (``vec3(...)``) are never calls.
 
-C++ -> shader: the C++ extractor records string literals ending in ``.spv``
-as ``loads_shader`` edges to ``spv:<literal>``; :func:`link_shader_loads`
-maps ``.../<name>.spv`` to the shader file named ``<name>`` (the glslc /
-CMake convention ``triangle.frag`` -> ``triangle.frag.spv``).
+C++ -> shader: the C++ extractor records string literals naming a shader
+(``x.frag.spv``, or a source file: ``x.frag``, ``x.vs``) as ``loads_shader``
+edges to ``spv:<C++ file>|<literal>``; :func:`link_shader_loads` maps them to the shader
+file of that name (``triangle.frag.spv`` -> ``triangle.frag``, the glslc /
+CMake convention), by folder when several share it.
 """
 from __future__ import annotations
 
@@ -26,9 +27,19 @@ STAGES = {
     ".vert": "vert", ".frag": "frag", ".comp": "comp", ".geom": "geom", ".tesc": "tesc",
     ".tese": "tese", ".rgen": "rgen", ".rchit": "rchit", ".rahit": "rahit", ".rmiss": "rmiss",
     ".rint": "rint", ".rcall": "rcall", ".mesh": "mesh", ".task": "task",
+    # OpenGL habits; not .cs, which is C# more often than a compute shader
+    ".vs": "vert", ".fs": "frag", ".gs": "geom", ".tcs": "tesc", ".tes": "tese", ".vsh": "vert", ".fsh": "frag",
 }
 INCLUDE_EXTS = (".glsl", ".h", ".inc")
 EXTENSIONS = tuple(STAGES) + INCLUDE_EXTS
+# what a C++ string literal naming a shader ends with
+LITERAL_EXTS = (*STAGES, ".glsl", ".spv")
+
+
+def stage_of(name: str) -> str | None:
+    """The stage a file name tells: ``x.frag``, ``x.fs`` or ``x.frag.glsl``."""
+    p = PurePosixPath(name.lower())
+    return STAGES.get(p.suffix) or (STAGES.get(PurePosixPath(p.stem).suffix) if p.suffix == ".glsl" else None)
 
 # vecN / matN / matNxM with optional b, i, u, d prefix, plus scalar types
 _TYPE_RE = re.compile(r"^(?:[biud]?vec[234]|d?mat[234](?:x[234])?|float|double|int|uint|bool)$")
@@ -82,6 +93,7 @@ class _File:
     funcs: list[_Func]
     errors: list[int]
     structs: set[str]
+    version: bool = False  # has a #version line: GLSL, not HLSL in a .vert file
 
 
 def _parser():
@@ -107,7 +119,7 @@ def parse_file(parser, path: Path, rel: str) -> _File:
     raw = path.read_bytes()
     src = _ARRAY_CTOR_RE.sub(_blank, _LAYOUT_IN_RE.sub(_blank, raw))
     tree = parser.parse(src)
-    info = _File(rel, path, [], [], [], set())
+    info = _File(rel, path, [], [], [], set(), version=re.search(rb"^[ \t]*#[ \t]*version\b", raw, re.M) is not None)
 
     def walk(n) -> None:
         t = n.type
@@ -200,13 +212,28 @@ def _func_id(rel: str, f: _Func) -> str:
     return f"glsl:{rel}#{f.name}({','.join(f.params)})"
 
 
+def _include_candidates(f: _File, target: str, opts: GlslOptions) -> list[Path]:
+    return [f.abs.parent / target] + [d / target for d in opts.dirs] + [opts.root / target]
+
+
 def extract_glsl(opts: GlslOptions) -> tuple[Graph, GlslReport]:
     parser = _parser()
     report = GlslReport()
     files: dict[str, _File] = {}
-    for p in _shader_files(opts.dirs):
+    found = _shader_files(opts.dirs)
+    # a .h / .inc counts only when a shader includes it: next to C++ code it is C++
+    todo = [p for p in found if p.suffix.lower() not in (".h", ".inc")]
+    maybe = {os.path.normcase(str(p)): p for p in found if p.suffix.lower() in (".h", ".inc")}
+    while todo:
+        p = todo.pop()
         rel = _rel(opts.root, p)
-        files[rel] = parse_file(parser, p, rel)
+        f = files[rel] = parse_file(parser, p, rel)
+        for target, _ in f.includes:
+            for c in _include_candidates(f, target, opts):
+                hit = maybe.pop(os.path.normcase(str(c.resolve())), None)
+                if hit is not None:
+                    todo.append(hit)
+    files = dict(sorted(files.items()))
     report.files = len(files)
     report.paths = sorted(str(f.abs) for f in files.values())
     by_abs = {os.path.normcase(str(f.abs)): rel for rel, f in files.items()}
@@ -214,11 +241,13 @@ def extract_glsl(opts: GlslOptions) -> tuple[Graph, GlslReport]:
     g = Graph()
     includes: dict[str, list[str]] = {}
     for rel, f in files.items():
-        stage = STAGES.get(PurePosixPath(rel).suffix.lower())
+        stage = stage_of(rel)
         attrs = {"stage": stage} if stage else {}
+        if f.version:
+            attrs["version"] = True
         resolved: list[str] = []
         for target, line in f.includes:
-            cands = [f.abs.parent / target] + [d / target for d in opts.dirs] + [opts.root / target]
+            cands = _include_candidates(f, target, opts)
             hit = next((by_abs[k] for c in cands if (k := os.path.normcase(str(c.resolve()))) in by_abs), None)
             if hit is None:
                 report.unresolved_includes.append(f"{rel}:{line}: #include \"{target}\"")
@@ -274,27 +303,62 @@ def extract_glsl(opts: GlslOptions) -> tuple[Graph, GlslReport]:
     return g.finalize(), report
 
 
-def link_shader_loads(g: Graph) -> list[tuple[str, str]]:
-    """Replace ``loads_shader -> spv:<literal>`` edges with edges to shader
-    nodes. Returns (literal, "file:line") for literals that map to no shader
-    (or to several); their edges are dropped."""
+def _parts(path: str) -> list[str]:
+    return [x for x in path.replace("\\", "/").lower().split("/") if x not in ("", ".", "..")]
+
+
+def _common(a: list[str], b: list[str]) -> int:
+    """How many leading items are the same."""
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n
+
+
+def _pick(g: Graph, hits: list[str], literal: str, src_file: str) -> list[str]:
+    """Narrow down shaders sharing the literal's file name: those whose path
+    ends most like the literal (``pbr/cube.vert``), then the nearest to the
+    C++ file, then those with a ``#version`` line (an HLSL copy has none)."""
+    def best(ids: list[str], score) -> list[str]:
+        top = max(score(i) for i in ids)
+        return [i for i in ids if score(i) == top]
+
+    want = _parts(literal)[::-1]
+    here = _parts(src_file)[:-1]
+    path = {i: _parts(g.nodes[i].file or "") for i in hits}
+    hits = best(hits, lambda i: _common(path[i][::-1], want))
+    hits = best(hits, lambda i: _common(path[i][:-1], here))
+    return best(hits, lambda i: bool(g.nodes[i].attrs.get("version")))
+
+
+def link_shader_loads(g: Graph) -> list[tuple[str, str, list[str]]]:
+    """Replace ``loads_shader -> spv:<file>|<literal>`` edges with edges to shader
+    nodes. Returns (literal, "file:line", the shaders it could be) for the
+    literals left without one; their edges are dropped. A source file name
+    matching nothing is left out: ``"x.fs"`` need not be a shader."""
     by_name: dict[str, list[str]] = {}
     for n in g.nodes.values():
         if n.kind == "shader" and n.file:
-            by_name.setdefault(PurePosixPath(n.file).name, []).append(n.id)
-    unmapped: list[tuple[str, str]] = []
+            by_name.setdefault(PurePosixPath(n.file).name.lower(), []).append(n.id)
+    unmapped: list[tuple[str, str, list[str]]] = []
     for key, e in list(g.edges.items()):
         if e.relation != "loads_shader" or not e.dst.startswith("spv:"):
             continue
         del g.edges[key]
-        literal = e.dst[4:]
-        name = PurePosixPath(literal.replace("\\", "/")).name
-        name = name[:-4] if name.lower().endswith(".spv") else name
-        hits = by_name.get(name, [])
+        file, _, literal = e.dst[4:].partition("|")
+        spv = literal.lower().endswith(".spv")
+        source = literal[:-4] if spv else literal
+        names = _parts(source)
+        hits = sorted(by_name.get(names[-1], [])) if names else []
+        src = g.nodes.get(e.src)
+        sites = e.sites
+        if file and src is not None and src.file != file:
+            sites = [s if isinstance(s, str) else f"{file}:{s}" for s in sites]
+        where = site_where(file, sites[0]) if sites else f"{file or '?'}:?"
+        if len(hits) > 1:
+            hits = _pick(g, hits, source, file)
         if len(hits) == 1:
-            g.add_edge(Edge(e.src, "loads_shader", hits[0], e.sites, attrs={"spv": literal}))
-        else:
-            src = g.nodes.get(e.src)
-            unmapped.append((literal, site_where(src.file if src else None, e.sites[0]) if e.sites
-                             else f"{src.file if src else '?'}:?"))
+            g.add_edge(Edge(e.src, "loads_shader", hits[0], sites, attrs={"spv": literal}))
+        elif hits or spv:
+            unmapped.append((literal, where, [g.nodes[h].file or h for h in hits]))
     return sorted(unmapped)

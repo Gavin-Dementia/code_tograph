@@ -77,6 +77,9 @@ def find_shader_dirs(root: Path, build_dirs: list[Path]) -> list[Path]:
             if not any(d == h or h in d.parents for h in hits):
                 hits.append(d)
                 dirnames[:] = []
+    if len(hits) > 5:  # one folder per demo: name their top-level folders instead
+        top = root.resolve()
+        hits = sorted({top / h.relative_to(top).parts[0] for h in hits if h != top})
     return hits
 
 
