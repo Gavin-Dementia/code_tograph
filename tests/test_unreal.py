@@ -220,7 +220,7 @@ def test_sources_in_another_encoding(tmp_path: Path):
         b"struct A { /* " + big5 + b" */ int x; };\n#define MAKE(X) void X() {}\nMAKE(g)\n"
         b"template<class T> void t(T v) { v./* " + big5 + b" */draw(); }\nvoid f() { A a; g(); }\n")
     (tmp_path / "compile_commands.json").write_text(json.dumps([
-        {"directory": str(tmp_path), "file": "a.cpp", "arguments": ["c++", "-c", "a.cpp"]}]), encoding="utf-8")
+        {"directory": str(tmp_path), "file": "a.cpp", "arguments": ["c++", "-std=c++20", "-c", "a.cpp"]}]), encoding="utf-8")
     g, report = extract(tmp_path, ExtractOptions(root=tmp_path), jobs=1)
     assert {n.name for n in g.nodes.values()} >= {"f", "g", "t"} and report.unresolved == [["draw", "a.cpp:4"]]
 
