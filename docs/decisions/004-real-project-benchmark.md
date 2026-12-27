@@ -25,3 +25,8 @@ record files, time and share missed. Print progress (`120/500`) while parsing.
 **Known before starting.** Functions with the same signature in several
 programs of one project (each demo's `main`) are one function in the graph
 ([limits](../limits.md)). The two demo collections will show this.
+
+Strings in C++ that name a shader, linked with 0.3.5: renderer 33 of 33, Vulkan
+examples 350 of 354, LearnOpenGL 307 of 337. Of the 30 missing there, 28 are in
+old code that does not compile and 2 name files that do not exist. 8 strings
+link only once missing headers are supplied.
