@@ -2,6 +2,7 @@
 
 [← README](../README.md) · How code_tograph works inside, for contributors.
 For using it, start with the [guides](../README.md#documentation).
+What is planned next, and why: [decisions](decisions/README.md).
 
 ```
 compile_commands.json ─> cpp_extract (libclang) ─────┐
