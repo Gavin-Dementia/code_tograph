@@ -1,0 +1,5 @@
+current   = ["README.md", "docs/"]
+rules     = ["skills/"]
+decisions = ["CHANGELOG.md"]
+ignore    = ["issue.md", "improvment.md"]
+max_lines = 350
